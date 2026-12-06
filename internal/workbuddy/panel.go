@@ -373,7 +373,7 @@ func (s *Service) buildDashboard(ctx context.Context, callbackID string, call fu
 				item.Quota = cached.Quota
 				item.DailyStatus = cached.DailyStatus
 			}
-			item.ModelCooldowns = s.modelCooldownsFor(e.AuthIndex)
+			item.ModelCooldowns = s.modelCooldownsFor(e.ID, e.AuthIndex)
 
 			accounts[idx] = item
 		}(i, entry)
@@ -453,7 +453,7 @@ func (s *Service) fetchAccountModels(ctx context.Context, callbackID string, cal
 			CapturedAt:     &capturedAt,
 			Source:         "snapshot",
 			Models:         models,
-			ModelCooldowns: s.modelCooldownsFor(authIndex),
+			ModelCooldowns: s.modelCooldownsFor(rec.Auth.ID, authIndex),
 		}, nil
 	}
 
@@ -515,6 +515,6 @@ func (s *Service) fetchAccountModels(ctx context.Context, callbackID string, cal
 		CapturedAt:     &now,
 		Source:         "live",
 		Models:         models,
-		ModelCooldowns: s.modelCooldownsFor(authIndex),
+		ModelCooldowns: s.modelCooldownsFor(rec.Auth.ID, authIndex),
 	}, nil
 }

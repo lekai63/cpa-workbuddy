@@ -60,17 +60,27 @@ func (s *Service) pruneModelCooldownsLocked(now time.Time) {
 	}
 }
 
-// modelCooldownsFor returns the account's live model cooldowns, earliest reset
-// first. Expired entries are dropped so the panel never shows stale windows.
-func (s *Service) modelCooldownsFor(authIndex string) []ModelCooldown {
+// modelCooldownsFor returns the account's live model cooldowns matching any
+// of the supplied credential identifiers (executor AuthID or host auth index),
+// earliest reset first. Expired entries are dropped so the panel never shows
+// stale windows.
+func (s *Service) modelCooldownsFor(ids ...string) []ModelCooldown {
 	now := time.Now()
 	s.cooldownMu.Lock()
 	defer s.cooldownMu.Unlock()
 	s.pruneModelCooldownsLocked(now)
+	wanted := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if strings.TrimSpace(id) != "" {
+			wanted[id] = struct{}{}
+		}
+	}
 	entries := make([]ModelCooldown, 0)
 	for key, entry := range s.cooldowns {
-		if owner, _, ok := strings.Cut(key, "\x00"); ok && owner == authIndex {
-			entries = append(entries, entry)
+		if owner, _, ok := strings.Cut(key, "\x00"); ok {
+			if _, match := wanted[owner]; match {
+				entries = append(entries, entry)
+			}
 		}
 	}
 	slices.SortStableFunc(entries, func(a, b ModelCooldown) int {

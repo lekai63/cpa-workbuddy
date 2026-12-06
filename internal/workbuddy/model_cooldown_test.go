@@ -25,7 +25,7 @@ func TestModelCooldownsSurfaceOnPanel(t *testing.T) {
 		switch method {
 		case "host.auth.list":
 			return json.Marshal(map[string]any{"ok": true, "result": map[string]any{"files": []map[string]any{{
-				"id": auth.ID, "provider": "workbuddy", "auth_index": auth.ID, "name": "WorkBuddy AI · fixture", "label": "WorkBuddy AI · fixture",
+				"id": auth.ID, "provider": "workbuddy", "auth_index": "wb-idx-1", "name": "WorkBuddy AI · fixture", "label": "WorkBuddy AI · fixture",
 				"status": "error", "status_message": "WorkBuddy usage frequency limit exceeded; usage resets at " + resetAt.Format(time.RFC3339) + " (upstream code 6004)",
 				"unavailable": true,
 			}}}})
@@ -71,7 +71,7 @@ func TestModelCooldownsSurfaceOnPanel(t *testing.T) {
 		t.Fatalf("cooldown reset %v outside [%v, %v]", got.ResetAt, lower, upper)
 	}
 
-	modelsRes, err := s.HandleManagement(context.Background(), "cb-models", call, http.MethodGet, "/v0/management/plugins/cpa-workbuddy/models", url.Values{"auth_index": {auth.ID}}, nil, "0.2.4")
+	modelsRes, err := s.HandleManagement(context.Background(), "cb-models", call, http.MethodGet, "/v0/management/plugins/cpa-workbuddy/models", url.Values{"auth_index": {"wb-idx-1"}}, nil, "0.2.4")
 	if err != nil || modelsRes.StatusCode != 200 {
 		t.Fatalf("models failed: status=%d err=%v", modelsRes.StatusCode, err)
 	}
@@ -103,7 +103,7 @@ func TestModelCooldownsIgnoreDeadlinelessRefusals(t *testing.T) {
 			call := func(method string, raw []byte) ([]byte, error) {
 				switch method {
 				case "host.auth.list":
-					return json.Marshal(map[string]any{"ok": true, "result": map[string]any{"files": []map[string]any{{"id": auth.ID, "provider": "workbuddy", "auth_index": auth.ID, "name": "fixture", "label": "fixture"}}}})
+					return json.Marshal(map[string]any{"ok": true, "result": map[string]any{"files": []map[string]any{{"id": auth.ID, "provider": "workbuddy", "auth_index": "wb-idx-2", "name": "fixture", "label": "fixture"}}}})
 				case "host.auth.get", "host.auth.get_runtime":
 					return json.Marshal(map[string]any{"ok": true, "result": map[string]any{"json": json.RawMessage(auth.StorageJSON)}})
 				case "host.http.do_stream":
