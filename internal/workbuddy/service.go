@@ -119,6 +119,8 @@ type Service struct {
 	schedWake    chan struct{}
 	schedState   SchedulerStatus
 	usage        *usageTracker
+	cooldownMu   sync.Mutex
+	cooldowns    map[string]ModelCooldown
 }
 
 func New() *Service {
