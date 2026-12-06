@@ -29,6 +29,10 @@ type Error struct {
 	HTTPStatus   int
 	UpstreamCode string
 	RetryAfter   string
+	// CredentialScoped marks failures that exhaust the whole credential
+	// across all models (for example account-wide credit exhaustion) instead
+	// of only the requested model. CPA honors it on 429 responses.
+	CredentialScoped bool
 }
 
 func (e *Error) Error() string { return e.Message }
