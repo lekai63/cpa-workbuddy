@@ -85,21 +85,34 @@ func TestModelCooldownsSurfaceOnPanel(t *testing.T) {
 }
 
 // TestModelCooldownsIgnoreDeadlinelessRefusals keeps the panel honest: model
-// availability is only reported for refusals that carry a trustworthy reset
-// deadline, and expired windows disappear.
+// availability is only reported for 429 model-scoped rate-limit refusals that
+// carry a trustworthy reset deadline within 24h, and expired windows disappear.
 func TestModelCooldownsIgnoreDeadlinelessRefusals(t *testing.T) {
-	past := time.Now().Add(-time.Hour).Truncate(time.Second).UTC()
+	now := time.Now()
+	future := now.Add(90 * time.Minute).Truncate(time.Second).UTC()
+	past := now.Add(-time.Hour).Truncate(time.Second).UTC()
 	for _, tc := range []struct {
-		name string
-		body string
+		name   string
+		status int
+		header string
+		body   string
 	}{
-		{"saturated-model", `{"code":14003,"msg":"too many requests"}`},
-		{"credits", `{"code":14018,"msg":"credits exhausted"}`},
-		{"elapsed-reset", `{"code":6004,"msg":"usage exceeds frequency limit","resetAt":` + strconv.FormatInt(past.Unix(), 10) + `}`},
-		{"no-reset", `{"code":6004,"msg":"usage exceeds frequency limit"}`},
+		{name: "saturated-model", status: 429, body: `{"code":14003,"msg":"too many requests"}`},
+		{name: "credits", status: 429, body: `{"code":14018,"msg":"credits exhausted"}`},
+		{name: "elapsed-reset", status: 429, body: `{"code":6004,"msg":"usage exceeds frequency limit","resetAt":` + strconv.FormatInt(past.Unix(), 10) + `}`},
+		{name: "no-reset", status: 429, body: `{"code":6004,"msg":"usage exceeds frequency limit"}`},
+		{name: "millisecond-reset", status: 429, body: `{"code":6004,"msg":"usage exceeds frequency limit","resetAt":` + strconv.FormatInt(future.UnixMilli(), 10) + `}`},
+		{name: "header-only-huge-retry-after", status: 429, header: "99999999", body: `{"code":6004,"msg":"usage exceeds frequency limit"}`},
+		{name: "account-restricted-with-retry-header", status: 429, header: "120", body: `{"code":11140,"msg":"account restricted"}`},
+		{name: "non-429-with-retry-header", status: 503, header: "120", body: `{"error":{"message":"service unavailable"}}`},
+		{name: "non-429-with-reset-body", status: 502, header: "120", body: `{"code":6004,"resetAt":` + strconv.FormatInt(future.Unix(), 10) + `}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			auth := parsedIdentity(t, "workbuddy", "")
+			headers := map[string][]string{}
+			if tc.header != "" {
+				headers["Retry-After"] = []string{tc.header}
+			}
 			call := func(method string, raw []byte) ([]byte, error) {
 				switch method {
 				case "host.auth.list":
@@ -107,7 +120,7 @@ func TestModelCooldownsIgnoreDeadlinelessRefusals(t *testing.T) {
 				case "host.auth.get", "host.auth.get_runtime":
 					return json.Marshal(map[string]any{"ok": true, "result": map[string]any{"json": json.RawMessage(auth.StorageJSON)}})
 				case "host.http.do_stream":
-					return json.Marshal(map[string]any{"ok": true, "result": map[string]any{"status_code": 429, "headers": map[string][]string{}, "stream_id": "quota-refusal"}})
+					return json.Marshal(map[string]any{"ok": true, "result": map[string]any{"status_code": tc.status, "headers": headers, "stream_id": "quota-refusal"}})
 				case "host.http.stream_read":
 					return json.Marshal(map[string]any{"ok": true, "result": map[string]any{"payload": []byte(tc.body), "done": true}})
 				case "host.http.stream_close":

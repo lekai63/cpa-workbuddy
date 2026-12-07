@@ -1,11 +1,16 @@
 package workbuddy
 
 import (
+	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
+
+type modelCooldownKey struct {
+	owner string
+	model string
+}
 
 // ModelCooldown reports one model-scoped usage cooldown observed on an
 // account so the control panel can show when the model becomes usable again.
@@ -25,30 +30,33 @@ func (s *Service) noteModelCooldown(authIndex, model string, err *Error) *Error 
 	return err
 }
 
-// recordModelCooldown remembers a rate-limit refusal carrying a trustworthy
-// reset deadline. Credential-scoped failures and refusals without a deadline
-// are ignored: the panel reports model availability, not account health, and
-// the host keeps its own authoritative cooldown state.
+// recordModelCooldown remembers a model-scoped 429 rate-limit refusal carrying
+// a trustworthy reset deadline within chatQuotaResetLimit. Non-429 errors,
+// credential-scoped failures, and header-only or out-of-range hints are ignored.
 func (s *Service) recordModelCooldown(authIndex, model string, err *Error) {
-	if s == nil || err == nil || err.CredentialScoped || strings.TrimSpace(authIndex) == "" || strings.TrimSpace(model) == "" {
-		return
-	}
-	seconds, parseErr := strconv.ParseInt(strings.TrimSpace(err.RetryAfter), 10, 64)
-	if parseErr != nil || seconds <= 0 {
+	if s == nil || err == nil || err.CredentialScoped ||
+		err.HTTPStatus != http.StatusTooManyRequests ||
+		err.Code != "transient_rate_limit" ||
+		strings.TrimSpace(authIndex) == "" || strings.TrimSpace(model) == "" {
 		return
 	}
 	now := time.Now()
+	resetAt := err.modelResetAt
+	if resetAt.IsZero() || !resetAt.After(now) || resetAt.Sub(now) > chatQuotaResetLimit {
+		return
+	}
 	entry := ModelCooldown{
 		Model:   strings.TrimSpace(model),
 		Reason:  strings.TrimSpace(err.UpstreamCode),
-		ResetAt: now.Add(time.Duration(seconds) * time.Second).UTC(),
+		ResetAt: resetAt.UTC(),
 	}
+	key := modelCooldownKey{owner: strings.TrimSpace(authIndex), model: entry.Model}
 	s.cooldownMu.Lock()
 	defer s.cooldownMu.Unlock()
 	if s.cooldowns == nil {
-		s.cooldowns = make(map[string]ModelCooldown)
+		s.cooldowns = make(map[modelCooldownKey]ModelCooldown)
 	}
-	s.cooldowns[authIndex+"\x00"+entry.Model] = entry
+	s.cooldowns[key] = entry
 	s.pruneModelCooldownsLocked(now)
 }
 
@@ -71,16 +79,14 @@ func (s *Service) modelCooldownsFor(ids ...string) []ModelCooldown {
 	s.pruneModelCooldownsLocked(now)
 	wanted := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
-		if strings.TrimSpace(id) != "" {
-			wanted[id] = struct{}{}
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			wanted[trimmed] = struct{}{}
 		}
 	}
 	entries := make([]ModelCooldown, 0)
 	for key, entry := range s.cooldowns {
-		if owner, _, ok := strings.Cut(key, "\x00"); ok {
-			if _, match := wanted[owner]; match {
-				entries = append(entries, entry)
-			}
+		if _, match := wanted[key.owner]; match {
+			entries = append(entries, entry)
 		}
 	}
 	slices.SortStableFunc(entries, func(a, b ModelCooldown) int {

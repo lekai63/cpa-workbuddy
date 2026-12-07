@@ -89,6 +89,15 @@ func TestChatQuotaRefusalsCarryScopeAndReset(t *testing.T) {
 			wantRetryMax: -1,
 		},
 		{
+			name:         "6004-millisecond-reset-rejected",
+			status:       429,
+			body:         `{"code":6004,"resetAt":` + strconv.FormatInt(future.UnixMilli(), 10) + `}`,
+			wantCode:     "transient_rate_limit",
+			wantUpstream: "6004",
+			wantRetryMin: -1,
+			wantRetryMax: -1,
+		},
+		{
 			name:         "6004-without-reset-keeps-header-hint",
 			status:       429,
 			header:       "7",

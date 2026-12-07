@@ -115,11 +115,14 @@ func retryAfterUntil(deadline, now time.Time) string {
 		return ""
 	}
 	remaining := deadline.Sub(now)
+	if remaining > chatQuotaResetLimit {
+		return ""
+	}
 	seconds := int64(remaining / time.Second)
 	if remaining%time.Second != 0 {
 		seconds++
 	}
-	if seconds <= 0 || time.Duration(seconds)*time.Second > chatQuotaResetLimit {
+	if seconds <= 0 || seconds > int64(chatQuotaResetLimit/time.Second) {
 		return ""
 	}
 	return strconv.FormatInt(seconds, 10)
@@ -196,14 +199,27 @@ func chatHTTPFailure(status int, headers map[string][]string, body []byte) *Erro
 	if matched != "" {
 		message += " (upstream code " + matched + ")"
 	}
+	var modelResetAt time.Time
 	retryAfter := safeRetryAfter(chatHeader(headers, "Retry-After"))
 	if status == http.StatusTooManyRequests {
 		// A body resetAt deadline is more precise than any header hint.
-		if reset := retryAfterUntil(upstream.resetDeadline(), now); reset != "" {
+		deadline := upstream.resetDeadline()
+		if reset := retryAfterUntil(deadline, now); reset != "" {
 			retryAfter = reset
+			if !credentialScoped && code == "transient_rate_limit" {
+				modelResetAt = deadline.UTC()
+			}
 		}
 	}
-	return &Error{Code: code, Message: message, HTTPStatus: status, UpstreamCode: matched, RetryAfter: retryAfter, CredentialScoped: credentialScoped}
+	return &Error{
+		Code:             code,
+		Message:          message,
+		HTTPStatus:       status,
+		UpstreamCode:     matched,
+		RetryAfter:       retryAfter,
+		CredentialScoped: credentialScoped,
+		modelResetAt:     modelResetAt,
+	}
 }
 
 func safeRetryAfter(value string) string {

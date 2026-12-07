@@ -399,7 +399,9 @@ func (s *Service) refreshCredits(ctx context.Context, callbackID string, call fu
 		}
 		rec, rErr := s.resolveAuthRecord(ctx, callbackID, call, authIndex, nil)
 		var daily *DailyActionResult
+		var authID string
 		if rErr == nil {
+			authID = rec.Auth.ID
 			mu := s.accountLock(rec.AuthIndex)
 			mu.Lock()
 			if d, _, dErr := s.ProbeAccountDailyStatus(ctx, callbackID, call, rec); dErr == nil {
@@ -408,11 +410,12 @@ func (s *Service) refreshCredits(ctx context.Context, callbackID string, call fu
 			mu.Unlock()
 		}
 		return []DashboardAccount{{
-			AuthIndex:   authIndex,
-			Site:        snap.Site,
-			Scope:       snap.Scope,
-			Quota:       &snap,
-			DailyStatus: daily,
+			AuthIndex:      authIndex,
+			Site:           snap.Site,
+			Scope:          snap.Scope,
+			Quota:          &snap,
+			DailyStatus:    daily,
+			ModelCooldowns: s.modelCooldownsFor(authID, authIndex),
 		}}, nil
 	}
 
