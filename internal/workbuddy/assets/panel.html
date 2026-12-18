@@ -3340,6 +3340,18 @@
                   </label>
                 </div>
               </div>
+              <div class="field-row">
+                <div class="field-copy">
+                  <label class="field-title" for="cfgExcludeAutoModels">排除内置自动路由模型</label>
+                  <span class="field-hint">默认隐藏 auto、default-model、max-model；关闭后将一并暴露给客户端使用</span>
+                </div>
+                <div class="field-control">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="cfgExcludeAutoModels" checked onchange="onConfigFormInput()">
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+              </div>
             </div>
 
             <div id="configPrefixWarning" class="inline-banner" hidden>
@@ -5015,6 +5027,7 @@
         cn_model_prefix: el("cfgCnPrefix").checked,
         intl_model_prefix: el("cfgIntlPrefix").checked,
         smart_model_aggregation: el("cfgSmartAggregation").checked,
+        exclude_auto_models: el("cfgExcludeAutoModels").checked,
         auto_checkin_enabled: el("cfgAutoEnabled").checked,
         auto_checkin_time: el("cfgAnchorTime").value.trim()
       };
@@ -5030,6 +5043,7 @@
         cur.cn_model_prefix !== savedConfigSnapshot.cn_model_prefix ||
         cur.intl_model_prefix !== savedConfigSnapshot.intl_model_prefix ||
         cur.smart_model_aggregation !== savedConfigSnapshot.smart_model_aggregation ||
+        cur.exclude_auto_models !== savedConfigSnapshot.exclude_auto_models ||
         cur.auto_checkin_enabled !== savedConfigSnapshot.auto_checkin_enabled ||
         cur.auto_checkin_time !== savedConfigSnapshot.auto_checkin_time;
       el("btnResetConfig").disabled = !dirty;
@@ -5063,12 +5077,14 @@
         cn_model_prefix: !!cfg.cn_model_prefix,
         intl_model_prefix: !!cfg.intl_model_prefix,
         smart_model_aggregation: !!cfg.smart_model_aggregation,
+        exclude_auto_models: cfg.exclude_auto_models !== false,
         auto_checkin_enabled: !!cfg.auto_checkin_enabled,
         auto_checkin_time: cfg.auto_checkin_time || "09:00"
       };
       el("cfgCnPrefix").checked = savedConfigSnapshot.cn_model_prefix;
       el("cfgIntlPrefix").checked = savedConfigSnapshot.intl_model_prefix;
       el("cfgSmartAggregation").checked = savedConfigSnapshot.smart_model_aggregation;
+      el("cfgExcludeAutoModels").checked = savedConfigSnapshot.exclude_auto_models;
       el("cfgAutoEnabled").checked = savedConfigSnapshot.auto_checkin_enabled;
       el("cfgAnchorTime").value = savedConfigSnapshot.auto_checkin_time;
       el("prefixWarningBanner").hidden = savedConfigSnapshot.cn_model_prefix || savedConfigSnapshot.intl_model_prefix;

@@ -26,6 +26,7 @@ type PluginConfig struct {
 	CNModelPrefix         bool   `json:"cn_model_prefix" yaml:"cn_model_prefix"`
 	IntlModelPrefix       bool   `json:"intl_model_prefix" yaml:"intl_model_prefix"`
 	SmartModelAggregation bool   `json:"smart_model_aggregation" yaml:"smart_model_aggregation"`
+	ExcludeAutoModels     bool   `json:"exclude_auto_models" yaml:"exclude_auto_models"`
 	AutoCheckinEnabled    bool   `json:"auto_checkin_enabled" yaml:"auto_checkin_enabled"`
 	AutoCheckinTime       string `json:"auto_checkin_time" yaml:"auto_checkin_time"`
 }
@@ -45,6 +46,7 @@ func DefaultPluginConfig() PluginConfig {
 		CNModelPrefix:         true,
 		IntlModelPrefix:       true,
 		SmartModelAggregation: true,
+		ExcludeAutoModels:     true,
 		AutoCheckinEnabled:    true,
 		AutoCheckinTime:       DefaultAutoCheckinTime,
 	}
@@ -70,6 +72,12 @@ func ConfigFields() []ConfigField {
 			Type:        "boolean",
 			Default:     true,
 			Description: "Aggregate regional/free model variants into clean IDs and prefer free variants when routing",
+		},
+		{
+			Name:        "exclude_auto_models",
+			Type:        "boolean",
+			Default:     true,
+			Description: "Exclude WorkBuddy built-in auto/default/max routing models (auto, default-model, max-model) from the model list",
 		},
 		{
 			Name:        "auto_checkin_enabled",
@@ -279,6 +287,10 @@ func (s *Service) modelPrefixEnabled(siteID string) bool {
 
 func (s *Service) smartModelAggregationEnabled() bool {
 	return s.Config().SmartModelAggregation
+}
+
+func (s *Service) excludeAutoModelsEnabled() bool {
+	return s.Config().ExcludeAutoModels
 }
 
 func parseClockHHMM(value string) (int, int, error) {

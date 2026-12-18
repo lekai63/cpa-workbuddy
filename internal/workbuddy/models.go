@@ -116,7 +116,7 @@ func (s *Service) discoverModelsWithMode(ctx context.Context, req authModelReque
 	}
 	var models []CatalogModel
 	if err == nil {
-		models, err = ParseModelConfig(chosen.id, config, time.Now())
+		models, err = parseModelConfig(chosen.id, config, time.Now(), false)
 	}
 	status, reason := "success", "success"
 	changed := false
@@ -187,7 +187,7 @@ func (s *Service) finishDiscoveryFailure(ctx context.Context, req authModelReque
 		changed = stored.ModelDiscoveryFailure != reason
 		stored.ModelDiscoveryFailure = reason
 	} else if reason == "temporary_failure" && stored.ModelDiscoveryFailure == "" && validModelSnapshot(stored.ModelSnapshot, req.AuthID, chosen.id) {
-		models = filterCatalogModels(chosen.id, stored.ModelSnapshot.Models)
+		models = stored.ModelSnapshot.Models
 		status = "snapshot"
 	}
 	return s.finishDiscovery(ctx, req, call, chosen, stored, metadata, models, status, reason, changed)
@@ -200,8 +200,14 @@ func (s *Service) finishDiscovery(ctx context.Context, req authModelRequest, cal
 		prefix = chosen.modelPrefix
 	}
 	exposedModels := models
+	if s.excludeAutoModelsEnabled() {
+		exposedModels = filterCatalogModels(chosen.id, exposedModels)
+	}
 	if s.smartModelAggregationEnabled() {
-		exposedModels = aggregateCatalogModels(models)
+		exposedModels = aggregateCatalogModels(exposedModels)
+	}
+	if status == "success" && len(exposedModels) == 0 {
+		status = "empty"
 	}
 	for _, model := range exposedModels {
 		info := ModelInfo{

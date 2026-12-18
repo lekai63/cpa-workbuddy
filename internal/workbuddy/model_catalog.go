@@ -83,6 +83,10 @@ type catalogSchedule struct {
 // A valid empty CLI list returns an allocated empty slice. Missing CLI access
 // and malformed configuration return distinct, safe typed errors.
 func ParseModelConfig(siteID string, rawData []byte, now time.Time) ([]CatalogModel, error) {
+	return parseModelConfig(siteID, rawData, now, true)
+}
+
+func parseModelConfig(siteID string, rawData []byte, now time.Time, excludeAuto bool) ([]CatalogModel, error) {
 	if _, ok := selectSite(siteID); !ok {
 		return nil, failure("invalid_site", "model discovery requires workbuddy or workbuddy-ai", 400)
 	}
@@ -155,7 +159,7 @@ func ParseModelConfig(siteID string, rawData []byte, now time.Time) ([]CatalogMo
 	out := make([]CatalogModel, 0)
 	seen := make(map[string]bool)
 	add := func(id string, detail *catalogDetail) {
-		if seen[id] || shouldExcludeCatalogModel(siteID, id) {
+		if seen[id] || (excludeAuto && shouldExcludeCatalogModel(siteID, id)) {
 			return
 		}
 		seen[id] = true

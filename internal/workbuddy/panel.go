@@ -259,7 +259,7 @@ func (s *Service) HandleManagement(ctx context.Context, callbackID string, call 
 		})
 
 	case method == http.MethodPut && path == base+"/settings":
-		var nextCfg PluginConfig
+		nextCfg := s.Config()
 		if err := decode(body, &nextCfg); err != nil {
 			return ManagementResult{}, err
 		}
@@ -447,7 +447,10 @@ func (s *Service) fetchAccountModels(ctx context.Context, callbackID string, cal
 	}
 	if !refresh && validModelSnapshot(rec.Stored.ModelSnapshot, rec.Auth.ID, rec.Site.id) {
 		capturedAt := rec.Stored.ModelSnapshot.CapturedAt.UTC()
-		models := filterCatalogModels(rec.Site.id, rec.Stored.ModelSnapshot.Models)
+		models := rec.Stored.ModelSnapshot.Models
+		if s.excludeAutoModelsEnabled() {
+			models = filterCatalogModels(rec.Site.id, models)
+		}
 		return AccountModelsResponse{
 			AuthIndex:      rec.AuthIndex,
 			Label:          label,
@@ -488,7 +491,7 @@ func (s *Service) fetchAccountModels(ctx context.Context, callbackID string, cal
 	}
 
 	now := time.Now().UTC()
-	models, err := ParseModelConfig(rec.Site.id, rawConfig, now)
+	models, err := parseModelConfig(rec.Site.id, rawConfig, now, false)
 	if err != nil {
 		return AccountModelsResponse{}, err
 	}
@@ -510,6 +513,10 @@ func (s *Service) fetchAccountModels(ctx context.Context, callbackID string, cal
 			})
 		}
 	}
+	exposedModels := models
+	if s.excludeAutoModelsEnabled() {
+		exposedModels = filterCatalogModels(rec.Site.id, exposedModels)
+	}
 	return AccountModelsResponse{
 		AuthIndex:      rec.AuthIndex,
 		Label:          label,
@@ -517,7 +524,7 @@ func (s *Service) fetchAccountModels(ctx context.Context, callbackID string, cal
 		Prefix:         prefix,
 		CapturedAt:     &now,
 		Source:         "live",
-		Models:         models,
+		Models:         exposedModels,
 		ModelCooldowns: s.modelCooldownsFor(rec.Auth.ID, authIndex),
 	}, nil
 }

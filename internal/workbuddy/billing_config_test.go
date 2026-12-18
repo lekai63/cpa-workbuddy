@@ -21,9 +21,9 @@ func TestConfigYAMLAndOptionAModelPrefixRouting(t *testing.T) {
 	s := workbuddy.New()
 	defer s.Close()
 
-	// Default config enables both prefixes.
+	// Default config enables both prefixes and excludes auto/default/max models.
 	cfg := s.Config()
-	if !cfg.CNModelPrefix || !cfg.IntlModelPrefix || !cfg.AutoCheckinEnabled || cfg.AutoCheckinTime != "09:00" {
+	if !cfg.CNModelPrefix || !cfg.IntlModelPrefix || !cfg.ExcludeAutoModels || !cfg.AutoCheckinEnabled || cfg.AutoCheckinTime != "09:00" {
 		t.Fatalf("unexpected default config: %+v", cfg)
 	}
 
@@ -599,5 +599,87 @@ func TestPanelAccountModelsRoute(t *testing.T) {
 	}
 	if payload3.Source != "live" || configCalls != 2 {
 		t.Fatalf("expected live refresh call, got source=%s calls=%d", payload3.Source, configCalls)
+	}
+}
+
+func TestExcludeAutoModelsToggle(t *testing.T) {
+	t.Setenv(workbuddy.ConfigPathEnv, filepath.Join(t.TempDir(), "config.json"))
+	s := workbuddy.New()
+	defer s.Close()
+
+	cnAuth := parsedIdentity(t, "workbuddy", "")
+	h := newFakeHostHarness(t, []workbuddy.AuthData{cnAuth})
+	const catalogCfg = `{"agents":[{"name":"cli","models":["auto","default-model","max-model","gpt-5"]}],"models":[{"id":"gpt-5","name":"GPT-5"}]}`
+	h.handler = func(method, reqURL string, body []byte) (int, []byte) {
+		if strings.HasSuffix(reqURL, "/v3/config") {
+			return 200, []byte(`{"code":0,"data":` + catalogCfg + `}`)
+		}
+		return 404, []byte(`{"error":"not found"}`)
+	}
+
+	discoverIDs := func() []string {
+		reqRaw, _ := json.Marshal(map[string]any{
+			"AuthID": cnAuth.ID, "AuthProvider": cnAuth.Provider, "StorageJSON": cnAuth.StorageJSON,
+			"Metadata": cnAuth.Metadata, "host_callback_id": "model-cb",
+		})
+		out, err := s.Handle(context.Background(), "model.for_auth", reqRaw, h.call)
+		if err != nil {
+			t.Fatalf("model.for_auth failed: %v", err)
+		}
+		resp := out.(workbuddy.ModelResponse)
+		ids := make([]string, 0, len(resp.Models))
+		for _, m := range resp.Models {
+			ids = append(ids, m.ID)
+		}
+		return ids
+	}
+
+	panelModelIDs := func() []string {
+		q := url.Values{"auth_index": {"workbuddy-a"}}
+		res, err := s.HandleManagement(context.Background(), "cb-models", h.call, http.MethodGet, "/v0/management/plugins/cpa-workbuddy/models", q, nil, "0.2.4")
+		if err != nil || res.StatusCode != 200 {
+			t.Fatalf("GET /models failed: status=%d err=%v", res.StatusCode, err)
+		}
+		var payload workbuddy.AccountModelsResponse
+		if err := json.Unmarshal(res.Body, &payload); err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, 0, len(payload.Models))
+		for _, m := range payload.Models {
+			ids = append(ids, m.ID)
+		}
+		return ids
+	}
+
+	// Default: exclude_auto_models is true -> auto/default-model/max-model hidden in both discovery and panel.
+	if got := discoverIDs(); len(got) != 1 || got[0] != "wb/gpt-5" {
+		t.Fatalf("default discovery models = %v, want [wb/gpt-5]", got)
+	}
+	if got := panelModelIDs(); len(got) != 1 || got[0] != "gpt-5" {
+		t.Fatalf("default panel models = %v, want [gpt-5]", got)
+	}
+
+	// Disable exclude_auto_models via PUT /settings -> exposed immediately even from cached snapshot.
+	putRes, err := s.HandleManagement(context.Background(), "cb-put-cfg", h.call, http.MethodPut, "/v0/management/plugins/cpa-workbuddy/settings", url.Values{}, []byte(`{"exclude_auto_models":false}`), "0.2.4")
+	if err != nil || putRes.StatusCode != 200 {
+		t.Fatalf("PUT /settings failed: status=%d err=%v", putRes.StatusCode, err)
+	}
+	if s.Config().ExcludeAutoModels {
+		t.Fatal("expected ExcludeAutoModels=false after PUT /settings")
+	}
+	if got := discoverIDs(); len(got) != 4 || got[0] != "wb/auto" || got[1] != "wb/default-model" || got[2] != "wb/max-model" || got[3] != "wb/gpt-5" {
+		t.Fatalf("unfiltered discovery models = %v, want auto/default-model/max-model/gpt-5", got)
+	}
+	if got := panelModelIDs(); len(got) != 4 || got[0] != "auto" || got[1] != "default-model" || got[2] != "max-model" || got[3] != "gpt-5" {
+		t.Fatalf("unfiltered snapshot panel models = %v, want auto/default-model/max-model/gpt-5", got)
+	}
+
+	// Re-enable exclude_auto_models via PUT /settings -> hidden again immediately.
+	putRes2, err := s.HandleManagement(context.Background(), "cb-put-cfg-2", h.call, http.MethodPut, "/v0/management/plugins/cpa-workbuddy/settings", url.Values{}, []byte(`{"exclude_auto_models":true}`), "0.2.4")
+	if err != nil || putRes2.StatusCode != 200 {
+		t.Fatalf("second PUT /settings failed: status=%d err=%v", putRes2.StatusCode, err)
+	}
+	if got := panelModelIDs(); len(got) != 1 || got[0] != "gpt-5" {
+		t.Fatalf("re-filtered panel models = %v, want [gpt-5]", got)
 	}
 }
