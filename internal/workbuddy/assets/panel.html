@@ -1319,18 +1319,26 @@
       background: var(--card-surface);
       border-radius: 14px;
       overflow: hidden;
-      display: flex;
-      flex-direction: column;
-    }
-    .cred-list-row {
       display: grid;
       grid-template-columns: auto minmax(0, 1.35fr) minmax(170px, 1.15fr) auto auto;
+      column-gap: 14px;
+    }
+    .cred-list-row {
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: subgrid;
       align-items: center;
-      gap: 10px 14px;
+      row-gap: 10px;
       padding: 11px 15px;
       border-bottom: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent);
       cursor: pointer;
       transition: background-color 0.14s ease;
+    }
+    .cred-list-row .cred-list-daily {
+      justify-self: start;
+    }
+    .cred-list-row .cred-actions {
+      justify-self: end;
     }
     .cred-list-row:last-child {
       border-bottom: 0;
@@ -2773,6 +2781,10 @@
       }
       .field-list {
         grid-template-columns: minmax(0, 1fr);
+      }
+      .credentials-list {
+        display: flex;
+        flex-direction: column;
       }
       .cred-list-row {
         display: grid;
