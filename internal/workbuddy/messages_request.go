@@ -7,13 +7,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 )
 
 func prepareMessages(req executorRequest, stored credential, chosen site, model string, headers map[string][]string, body map[string]json.RawMessage) (preparedChat, error) {
 	capabilities := accountChatModel(stored, req.AuthID, model)
-	if err := validateMessagesEffort(body, capabilities); err != nil {
+	if err := applyMessagesEffort(body, capabilities); err != nil {
 		return preparedChat{}, err
 	}
 	messages, changed, err := readMessagesHistory(body["messages"], capabilities)
@@ -56,41 +55,16 @@ func prepareMessages(req executorRequest, stored credential, chosen site, model 
 	return preparedChat{request: hostRequest{Method: http.MethodPost, URL: chosen.endpoint + "/v1/messages", Headers: headers, Body: payload, HostCallbackID: req.HostCallbackID}, model: req.Model, messages: true}, nil
 }
 
-func validateMessagesEffort(body map[string]json.RawMessage, model *CatalogModel) error {
-	invalid := func() error {
-		return failure("invalid_request", "invalid native Messages thinking or effort controls", 400)
-	}
+// applyMessagesEffort rejects foreign request fields and normalizes Claude
+// thinking controls onto advertised account levels in place.
+func applyMessagesEffort(body map[string]json.RawMessage, model *CatalogModel) error {
 	for _, field := range []string{"reasoning_effort", "reasoning", "max_completion_tokens", "functions", "function_call"} {
 		if nonemptyChatValue(body[field]) {
 			return failure("unsupported_feature", "native Messages requires its own request fields", 400)
 		}
 	}
-	if raw := body["output_config"]; nonemptyChatValue(raw) {
-		var config map[string]json.RawMessage
-		if json.Unmarshal(raw, &config) != nil || config == nil {
-			return invalid()
-		}
-		if raw, exists := config["effort"]; exists && nonemptyChatValue(raw) {
-			var effort string
-			if json.Unmarshal(raw, &effort) != nil {
-				return invalid()
-			}
-			if model == nil || effort == "none" || !slices.Contains(model.Efforts, effort) {
-				return failure("unsupported_feature", "the selected account model does not advertise this Messages effort", 400)
-			}
-		}
-	}
-	if raw := body["thinking"]; nonemptyChatValue(raw) {
-		var thinking map[string]json.RawMessage
-		var kind string
-		if json.Unmarshal(raw, &thinking) != nil || thinking == nil || json.Unmarshal(thinking["type"], &kind) != nil || kind == "" {
-			return invalid()
-		}
-		if model == nil || len(model.Efforts) == 0 || kind == "disabled" && !slices.Contains(model.Efforts, "none") {
-			return failure("unsupported_feature", "the selected account model does not advertise this thinking control", 400)
-		}
-	}
-	return nil
+	_, err := normalizeClaudeEffort(body, model)
+	return err
 }
 
 func discardMessagesThinking(kind string, block map[string]json.RawMessage, all bool) bool {

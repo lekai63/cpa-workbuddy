@@ -665,60 +665,16 @@ func (c *chatResponseTranslation) claudeResult(payload []byte, streaming bool) (
 	return out.Bytes(), err
 }
 
-// Validate explicit effort against the selected account before the SDK maps a
-// level to a Messages token budget. That conversion must not erase the original
-// level and thereby bypass the account's advertised set.
+// Normalize explicit effort onto an advertised account level before the SDK maps
+// a level to a Messages token budget. The mapped level is written back so that
+// conversion cannot revive an unadvertised value.
 func prepareTranslatedControls(source string, payload []byte, body map[string]json.RawMessage, capabilities *CatalogModel) ([]byte, error) {
 	if err := validateTranslatedOutput(source, body); err != nil {
 		return nil, err
 	}
-	controls := make(map[string]json.RawMessage)
-	changed := false
-	switch source {
-	case "openai", "openai-response":
-		for _, key := range []string{"reasoning", "reasoning_effort"} {
-			if raw, exists := body[key]; exists {
-				controls[key] = raw
-			}
-		}
-		if source == "openai" {
-			var reasoning map[string]json.RawMessage
-			if json.Unmarshal(body["reasoning"], &reasoning) == nil {
-				if effort, exists := reasoning["effort"]; exists && nonemptyChatValue(effort) {
-					if _, present := body["reasoning_effort"]; !present {
-						body["reasoning_effort"] = effort
-						changed = true
-					}
-				}
-			}
-		}
-	case "claude":
-		var output map[string]json.RawMessage
-		if json.Unmarshal(body["output_config"], &output) == nil {
-			if effort, exists := output["effort"]; exists {
-				controls["reasoning_effort"] = effort
-			}
-		}
-	case "gemini":
-		var generation, thinking map[string]json.RawMessage
-		if json.Unmarshal(body["generationConfig"], &generation) == nil && json.Unmarshal(generation["thinkingConfig"], &thinking) == nil {
-			effort, exists := thinking["thinkingLevel"]
-			if !exists {
-				effort, exists = thinking["thinking_level"]
-			}
-			if exists {
-				var level string
-				if json.Unmarshal(effort, &level) == nil {
-					effort, _ = json.Marshal(strings.ToLower(level))
-				}
-				controls["reasoning_effort"] = effort
-			}
-		}
-	}
-	if len(controls) > 0 {
-		if err := applyChatEffort(controls, capabilities); err != nil {
-			return nil, err
-		}
+	changed, err := rewriteSourceEffort(source, body, capabilities)
+	if err != nil {
+		return nil, err
 	}
 	if !changed {
 		return payload, nil

@@ -3,6 +3,7 @@ package workbuddy_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -456,7 +457,7 @@ func TestProtocolTranslationRetainsMessagesLengthTerminationAndLateUsage(t *test
 	}
 }
 
-func TestProtocolTranslationValidatesOriginalEffortAgainstAccount(t *testing.T) {
+func TestProtocolTranslationMapsEffortOntoAccountBeforeBudget(t *testing.T) {
 	inputs := map[string]string{
 		"openai":          `{"messages":[{"role":"user","content":"hello"}],"reasoning":{"effort":"low"}}`,
 		"openai-response": `{"input":"hello","reasoning":{"effort":"low"}}`,
@@ -467,11 +468,166 @@ func TestProtocolTranslationValidatesOriginalEffortAgainstAccount(t *testing.T) 
 			s := workbuddy.New()
 			defer s.Close()
 			auth, _ := discoverChatCapabilities(t, "workbuddy", "translation-effort", chatCapabilityConfig)
-			_, err := invoke(s, context.Background(), "executor.execute", map[string]any{"AuthID": auth.ID, "AuthProvider": auth.Provider, "StorageJSON": auth.StorageJSON, "Model": "wb/claude-opus-5.5", "Format": source, "SourceFormat": source, "Payload": []byte(payload)}, func(string, []byte) ([]byte, error) { t.Fatal("unsupported effort reached upstream"); return nil, nil })
-			if err == nil {
-				t.Fatal("effort-to-budget translation bypassed account effort set")
+			h := &responseStreamHost{chunks: responseChunks(translationUpstream("claude", "mapped"), 7), closed: make(chan struct{})}
+			var sent httpRequest
+			_, err := invoke(s, context.Background(), "executor.execute", map[string]any{"AuthID": auth.ID, "AuthProvider": auth.Provider, "StorageJSON": auth.StorageJSON, "Model": "wb/claude-opus-5.5", "Format": source, "SourceFormat": source, "Payload": []byte(payload), "OriginalRequest": []byte(payload), "host_callback_id": "response-callback"}, func(method string, raw []byte) ([]byte, error) {
+				if method == "host.http.do_stream" {
+					if err := json.Unmarshal(raw, &sent); err != nil {
+						return nil, err
+					}
+				}
+				return h.call(method, raw)
+			})
+			if err != nil {
+				t.Fatalf("mapped effort did not reach upstream: %v", err)
+			}
+			body := messagesRequestBody(t, sent)
+			if !strings.Contains(string(body["thinking"]), `"budget_tokens":24576`) {
+				t.Fatalf("thinking = %s, want budget_tokens 24576", body["thinking"])
+			}
+			if strings.Contains(string(sent.Body), `"effort":"low"`) || strings.Contains(string(sent.Body), `"thinkingLevel":"low"`) {
+				t.Fatalf("unmapped low reached upstream: %s", sent.Body)
 			}
 		})
+	}
+}
+
+const claudeEntryRuleConfig = `{"agents":[{"name":"cli","models":["claude-locked","chat-locked","common"]}],"models":[{"id":"claude-locked","onlyReasoning":true,"reasoning":{"supportedEfforts":["high"],"canDisableThinking":false}},{"id":"chat-locked","onlyReasoning":true,"reasoning":{"supportedEfforts":["low","high"],"canDisableThinking":false}},{"id":"common","reasoning":{"supportedEfforts":["low","high"],"defaultEffort":"high","canDisableThinking":true}}]}`
+
+func claudeEntryOutcome(t *testing.T, s *workbuddy.Service, auth workbuddy.AuthData, model, format string, payload []byte) string {
+	t.Helper()
+	reached := false
+	_, err := invoke(s, context.Background(), "executor.execute", map[string]any{"AuthID": auth.ID, "AuthProvider": auth.Provider, "StorageJSON": auth.StorageJSON, "Model": model, "Format": format, "SourceFormat": "claude", "Payload": payload, "OriginalRequest": payload}, func(method string, _ []byte) ([]byte, error) {
+		if method == "host.http.do" || method == "host.http.do_stream" {
+			reached = true
+		}
+		return nil, fmt.Errorf("unexpected callback")
+	})
+	if reached {
+		return "reached-upstream"
+	}
+	if detail, ok := errors.AsType[*workbuddy.Error](err); ok {
+		return detail.Code
+	}
+	return "other-error"
+}
+
+func TestClaudeEntryRulesMatchNativeAndTranslatedPaths(t *testing.T) {
+	s := workbuddy.New()
+	defer s.Close()
+	auth, _ := discoverChatCapabilities(t, "workbuddy", "claude-entry-parity", claudeEntryRuleConfig)
+	for _, extra := range []string{
+		`,"output_config":{"effort":"none"}`,
+		`,"output_config":{"effort":123}`,
+		`,"output_config":"high"`,
+		`,"thinking":{"type":true}`,
+		`,"thinking":{"type":""}`,
+		`,"thinking":{"type":"disabled"}`,
+		`,"thinking":{"type":"enabled"}`,
+		`,"thinking":{"type":"adaptive"}`,
+		`,"thinking":{"type":"adaptive"},"output_config":{"effort":"medium"}`,
+	} {
+		payload := []byte(`{"max_tokens":64,"messages":[{"role":"user","content":"hi"}]` + extra + `}`)
+		native := claudeEntryOutcome(t, s, auth, "wb/claude-locked", "claude", payload)
+		translated := claudeEntryOutcome(t, s, auth, "wb/chat-locked", "openai", payload)
+		if native != translated {
+			t.Fatalf("%s native=%s translated=%s, want identical entry rules", extra, native, translated)
+		}
+		if native != "invalid_request" && native != "unsupported_feature" && native != "reached-upstream" {
+			t.Fatalf("%s outcome=%s, want a classified entry result", extra, native)
+		}
+	}
+}
+
+func TestTranslatedClaudeControlsRejectUnadvertisedAndMalformed(t *testing.T) {
+	s := workbuddy.New()
+	defer s.Close()
+	auth, _ := discoverChatCapabilities(t, "workbuddy", "claude-entry-reject", chatCapabilityConfig)
+	for _, tc := range []struct{ name, model, extra, code string }{
+		{"effort none on model advertising none", "wb/common", `,"output_config":{"effort":"none"}`, "unsupported_feature"},
+		{"effort none on model without none", "wb/glm-5.3-flash", `,"output_config":{"effort":"none"}`, "unsupported_feature"},
+		{"effort none on OFF_TAKEN flash", "wb/deepseek-v4.1-flash", `,"output_config":{"effort":"none"}`, "unsupported_feature"},
+		{"malformed effort", "wb/common", `,"output_config":{"effort":123}`, "invalid_request"},
+		{"malformed output_config", "wb/common", `,"output_config":"high"`, "invalid_request"},
+		{"malformed thinking type", "wb/common", `,"thinking":{"type":true}`, "invalid_request"},
+		{"disabled on model without none", "wb/glm-5.3-flash", `,"thinking":{"type":"disabled"}`, "unsupported_feature"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := []byte(`{"max_tokens":64,"messages":[{"role":"user","content":"hi"}]` + tc.extra + `}`)
+			_, err := invoke(s, context.Background(), "executor.execute", map[string]any{"AuthID": auth.ID, "AuthProvider": auth.Provider, "StorageJSON": auth.StorageJSON, "Model": tc.model, "Format": "openai", "SourceFormat": "claude", "Payload": payload, "OriginalRequest": payload}, func(string, []byte) ([]byte, error) {
+				t.Error("rejected Claude control reached host HTTP")
+				return nil, errors.New("unexpected callback")
+			})
+			var detail *workbuddy.Error
+			if !errors.As(err, &detail) || detail.Code != tc.code {
+				t.Fatalf("error=%v, want code %s", err, tc.code)
+			}
+		})
+	}
+}
+
+func TestTranslatedClaudeControlsReachChatWithMappedEffort(t *testing.T) {
+	s := workbuddy.New()
+	defer s.Close()
+	auth, _ := discoverChatCapabilities(t, "workbuddy", "claude-entry-accept", chatCapabilityConfig)
+	for _, tc := range []struct{ name, model, extra, want string }{
+		{"disabled on model advertising none", "wb/common", `,"thinking":{"type":"disabled"}`, `"none"`},
+		{"disabled on OFF_TAKEN flash", "wb/deepseek-v4.1-flash", `,"thinking":{"type":"disabled"}`, `"none"`},
+		{"adaptive without effort", "wb/common", `,"thinking":{"type":"adaptive"}`, `"high"`},
+		{"unadvertised effort", "wb/common", `,"output_config":{"effort":"medium"}`, `"high"`},
+		{"unadvertised effort on flash", "wb/deepseek-v4.1-flash", `,"output_config":{"effort":"medium"}`, `"high"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := []byte(`{"max_tokens":64,"messages":[{"role":"user","content":"hi"}]` + tc.extra + `}`)
+			req := requestProtocolInput(auth, tc.model, payload)
+			req["SourceFormat"] = "claude"
+			body := requestProtocolBody(t, executeRequestProtocol(t, s, req))
+			if string(body["reasoning_effort"]) != tc.want {
+				t.Fatalf("reasoning_effort=%s, want %s", body["reasoning_effort"], tc.want)
+			}
+		})
+	}
+}
+
+func TestTranslatedOpenAIEffortConflictsRejectBeforeMapping(t *testing.T) {
+	s := workbuddy.New()
+	defer s.Close()
+	auth, _ := discoverChatCapabilities(t, "workbuddy", "translation-conflict", chatCapabilityConfig)
+	payload := []byte(`{"messages":[{"role":"user","content":"hello"}],"reasoning_effort":"medium","reasoning":{"effort":"high"}}`)
+	_, err := invoke(s, context.Background(), "executor.execute", map[string]any{"AuthID": auth.ID, "AuthProvider": auth.Provider, "StorageJSON": auth.StorageJSON, "Model": "wb/claude-opus-5.5", "Format": "openai", "SourceFormat": "openai", "Payload": payload, "OriginalRequest": payload}, func(string, []byte) ([]byte, error) {
+		t.Fatal("conflicting translated effort reached upstream")
+		return nil, fmt.Errorf("unexpected callback")
+	})
+	var detail *workbuddy.Error
+	if !errors.As(err, &detail) || detail.Code != "invalid_request" {
+		t.Fatalf("translated conflict error=%v, want invalid_request", err)
+	}
+}
+
+func TestTranslatedOpenAIEffortMapsNestedAndKeepsSourceFields(t *testing.T) {
+	s := workbuddy.New()
+	defer s.Close()
+	auth, _ := discoverChatCapabilities(t, "workbuddy", "translation-nested", chatCapabilityConfig)
+	h := &responseStreamHost{chunks: responseChunks(translationUpstream("claude", "mapped"), 7), closed: make(chan struct{})}
+	var sent httpRequest
+	payload := []byte(`{"messages":[{"role":"user","content":"hello"}],"reasoning":{"effort":"medium","summary":"auto"}}`)
+	_, err := invoke(s, context.Background(), "executor.execute", map[string]any{"AuthID": auth.ID, "AuthProvider": auth.Provider, "StorageJSON": auth.StorageJSON, "Model": "wb/claude-opus-5.5", "Format": "openai", "SourceFormat": "openai", "Payload": payload, "OriginalRequest": payload, "host_callback_id": "response-callback"}, func(method string, raw []byte) ([]byte, error) {
+		if method == "host.http.do_stream" {
+			if err := json.Unmarshal(raw, &sent); err != nil {
+				return nil, err
+			}
+		}
+		return h.call(method, raw)
+	})
+	if err != nil {
+		t.Fatalf("nested effort translation: %v", err)
+	}
+	body := messagesRequestBody(t, sent)
+	if !strings.Contains(string(body["thinking"]), `"budget_tokens":24576`) {
+		t.Fatalf("thinking=%s, want nested medium mapped to high budget", body["thinking"])
+	}
+	if strings.Contains(string(sent.Body), `"effort":"medium"`) {
+		t.Fatalf("unmapped medium reached upstream: %s", sent.Body)
 	}
 }
 

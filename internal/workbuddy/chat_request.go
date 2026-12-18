@@ -103,9 +103,12 @@ func (s *Service) prepareChat(req executorRequest) (preparedChat, error) {
 		prepared.upstreamModel = model
 		return prepared, err
 	}
-	for _, field := range []string{"thinking", "generate", "image", "image_generation", "audio"} {
+	if nonemptyChatValue(body["thinking"]) {
+		return preparedChat{}, failure("unsupported_feature", "Chat thinking controls must use reasoning effort", 400)
+	}
+	for _, field := range []string{"generate", "image", "image_generation", "audio"} {
 		if nonemptyChatValue(body[field]) {
-			return preparedChat{}, failure("unsupported_feature", "Chat execution does not support image generation, audio, or thinking budgets", 400)
+			return preparedChat{}, failure("unsupported_feature", "Chat execution does not support image generation or audio output", 400)
 		}
 	}
 	if nonemptyChatValue(body["modalities"]) {
