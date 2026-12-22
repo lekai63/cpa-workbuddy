@@ -50,7 +50,7 @@ func TestPublicRegistrationAndLifecycle(t *testing.T) {
 	if err := json.Unmarshal(response["result"], &result); err != nil {
 		t.Fatal(err)
 	}
-	if string(response["ok"]) != "true" || result.SchemaVersion != 10 || result.Metadata.Name != "cpa-workbuddy" || result.Metadata.Version != workbuddy.Version() {
+	if string(response["ok"]) != "true" || result.SchemaVersion != 10 || result.Metadata.Name != "CPA WorkBuddy" || result.Metadata.Version != workbuddy.Version() {
 		t.Fatalf("unexpected registration: %s", response)
 	}
 	if result.Metadata.Author == "" || !strings.HasPrefix(result.Metadata.GitHubRepository, "https://github.com/") || len(result.Metadata.ConfigFields) != 6 {

@@ -437,7 +437,7 @@ int main(int argc, char **argv) {
     int result = field(&registered, 0, "result");
     check(equals(&registered, field(&registered, result, "schema_version"), "10"), "registration schema must be 10");
     int meta = field(&registered, result, "metadata");
-    check(equals(&registered, field(&registered, meta, "Name"), "cpa-workbuddy"), "incorrect plugin identity");
+    check(equals(&registered, field(&registered, meta, "Name"), "CPA WorkBuddy"), "incorrect plugin identity");
     check(equals(&registered, field(&registered, meta, "Version"), argv[2]), "incorrect embedded product version");
     int author = field(&registered, meta, "Author");
     int repository = field(&registered, meta, "GitHubRepository");

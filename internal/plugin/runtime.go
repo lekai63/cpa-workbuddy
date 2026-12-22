@@ -22,6 +22,7 @@ const (
 	ABIVersion        = 1
 	SchemaVersion     = 10
 	Name              = "cpa-workbuddy"
+	DisplayName       = "CPA WorkBuddy"
 	StatusPath        = "/v0/management/plugins/" + Name + "/status"
 	DashboardPath     = "/v0/management/plugins/" + Name + "/dashboard"
 	UsagePath         = "/v0/management/plugins/" + Name + "/usage"
@@ -188,7 +189,7 @@ func (r *Runtime) Handle(method string, raw []byte) []byte {
 		return success(registration{
 			SchemaVersion: SchemaVersion,
 			Metadata: metadata{
-				Name: Name, Version: workbuddy.Version(),
+				Name: DisplayName, Version: workbuddy.Version(),
 				Author:           "sheepyu",
 				GitHubRepository: "https://github.com/ygq-future/cpa-workbuddy",
 				ConfigFields:     protocol.ConfigFields(),
