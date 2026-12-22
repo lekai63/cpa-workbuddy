@@ -210,6 +210,7 @@ func (s *Service) HandleManagement(ctx context.Context, callbackID string, call 
 	case method == http.MethodPost && path == base+"/checkin":
 		var req struct {
 			AuthIndex string `json:"auth_index"`
+			Site      string `json:"site"`
 		}
 		if len(strings.TrimSpace(string(body))) > 0 {
 			if err := decode(body, &req); err != nil {
@@ -223,29 +224,7 @@ func (s *Service) HandleManagement(ctx context.Context, callbackID string, call 
 			}
 			return jsonManagementResult(http.StatusOK, map[string]any{"results": []DailyActionResult{res}})
 		}
-		results, err := s.RunAllDailyActions(ctx, callbackID, call, "checkin")
-		if err != nil {
-			return ManagementResult{}, err
-		}
-		return jsonManagementResult(http.StatusOK, map[string]any{"results": results})
-
-	case method == http.MethodPost && path == base+"/daily-bonus":
-		var req struct {
-			AuthIndex string `json:"auth_index"`
-		}
-		if len(strings.TrimSpace(string(body))) > 0 {
-			if err := decode(body, &req); err != nil {
-				return ManagementResult{}, err
-			}
-		}
-		if idx := strings.TrimSpace(req.AuthIndex); idx != "" {
-			res, err := s.RunAccountDailyBonus(ctx, callbackID, call, idx)
-			if err != nil {
-				return ManagementResult{}, err
-			}
-			return jsonManagementResult(http.StatusOK, map[string]any{"results": []DailyActionResult{res}})
-		}
-		results, err := s.RunAllDailyActions(ctx, callbackID, call, "daily_bonus")
+		results, err := s.RunAllDailyActions(ctx, callbackID, call, strings.TrimSpace(req.Site))
 		if err != nil {
 			return ManagementResult{}, err
 		}

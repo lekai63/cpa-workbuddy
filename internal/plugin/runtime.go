@@ -28,7 +28,6 @@ const (
 	UsageResetPath    = "/v0/management/plugins/" + Name + "/usage/reset"
 	CreditsPath       = "/v0/management/plugins/" + Name + "/credits"
 	CheckinPath       = "/v0/management/plugins/" + Name + "/checkin"
-	DailyBonusPath    = "/v0/management/plugins/" + Name + "/daily-bonus"
 	SettingsPath      = "/v0/management/plugins/" + Name + "/settings"
 	ModelsPath        = "/v0/management/plugins/" + Name + "/models"
 	TransferBasePath  = "/v0/management/plugins/" + Name + "/transfer"
@@ -239,7 +238,6 @@ func (r *Runtime) Handle(method string, raw []byte) []byte {
 					{Method: "POST", Path: UsageResetPath},
 					{Method: "POST", Path: CreditsPath},
 					{Method: "POST", Path: CheckinPath},
-					{Method: "POST", Path: DailyBonusPath},
 					{Method: "GET", Path: SettingsPath},
 					{Method: "PUT", Path: SettingsPath},
 					{Method: "GET", Path: ModelsPath},
@@ -251,7 +249,7 @@ func (r *Runtime) Handle(method string, raw []byte) []byte {
 					{
 						Path:        PanelResourcePath,
 						Menu:        "WorkBuddy",
-						Description: "WorkBuddy 每日签到、成长点亮、配额查看与模型前缀控制面板",
+						Description: "WorkBuddy 每日签到、配额查看与模型前缀控制面板",
 					},
 				},
 			})

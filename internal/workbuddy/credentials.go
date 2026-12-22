@@ -429,6 +429,22 @@ func credentialFromJSON(raw []byte) (credential, map[string]any, bool, error) {
 	return stored, metadata, true, nil
 }
 
+const (
+	workbuddyAIAppVersion      = "5.12.5"
+	workbuddyAIElectronChrome  = "138.0.7204.251"
+	workbuddyAIElectronVersion = "37.10.3"
+)
+
+// workbuddyAICheckinUserAgent matches WorkBuddy AI desktop 5.12.5's Electron
+// user agent for the check-in meter calls.
+func workbuddyAICheckinUserAgent() string {
+	osName := "Windows NT 10.0; Win64; x64"
+	if runtime.GOOS == "darwin" {
+		osName = "Macintosh; Intel Mac OS X 10_15_7"
+	}
+	return "Mozilla/5.0 (" + osName + ") AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/" + workbuddyAIAppVersion + " workbuddy-ai/" + workbuddyAIAppVersion + " Chrome/" + workbuddyAIElectronChrome + " Electron/" + workbuddyAIElectronVersion + " Safari/537.36"
+}
+
 // RequestHeaders binds authenticated requests to this persisted identity. Host
 // metadata and request headers cannot override its selected enterprise scope.
 func (auth AuthData) RequestHeaders() (map[string][]string, error) {

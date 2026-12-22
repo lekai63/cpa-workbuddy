@@ -143,13 +143,21 @@ func TestStandaloneJSONConfigPersistence(t *testing.T) {
 	}
 }
 
+type recordedHTTPRequest struct {
+	Method  string
+	URL     string
+	Headers map[string][]string
+	Body    []byte
+}
+
 type fakeHostHarness struct {
-	mu      sync.Mutex
-	files   []map[string]any
-	authMap map[string]map[string]any
-	saved   map[string]json.RawMessage
-	calls   []string
-	handler func(method, url string, body []byte) (int, []byte)
+	mu       sync.Mutex
+	files    []map[string]any
+	authMap  map[string]map[string]any
+	saved    map[string]json.RawMessage
+	calls    []string
+	requests []recordedHTTPRequest
+	handler  func(method, url string, body []byte) (int, []byte)
 	// callOverride lets a test fail a specific host method. handled=false falls
 	// through to the default fake behaviour.
 	callOverride func(method string) (reply []byte, err error, handled bool)
@@ -259,13 +267,17 @@ func (h *fakeHostHarness) call(method string, raw []byte) ([]byte, error) {
 		return []byte(`{"ok":true}`), nil
 	case "host.http.do":
 		var req struct {
-			Method string `json:"method"`
-			URL    string `json:"url"`
-			Body   []byte `json:"body"`
+			Method  string              `json:"method"`
+			URL     string              `json:"url"`
+			Headers map[string][]string `json:"headers"`
+			Body    []byte              `json:"body"`
 		}
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, err
 		}
+		h.mu.Lock()
+		h.requests = append(h.requests, recordedHTTPRequest{Method: req.Method, URL: req.URL, Headers: req.Headers, Body: req.Body})
+		h.mu.Unlock()
 		status, body := h.handler(req.Method, req.URL, req.Body)
 		return json.Marshal(map[string]any{"ok": true, "result": map[string]any{
 			"StatusCode": status,
@@ -277,7 +289,7 @@ func (h *fakeHostHarness) call(method string, raw []byte) ([]byte, error) {
 	}
 }
 
-func TestCNCheckinGlobalDailyBonusAndQuotaRPC(t *testing.T) {
+func TestCNIntlCheckinAndQuotaRPC(t *testing.T) {
 	s := workbuddy.New()
 	defer s.Close()
 
@@ -285,33 +297,33 @@ func TestCNCheckinGlobalDailyBonusAndQuotaRPC(t *testing.T) {
 	intlAuth := parsedIdentity(t, "workbuddy-ai", "")
 	h := newFakeHostHarness(t, []workbuddy.AuthData{cnAuth, intlAuth})
 
-	var reportedEvents []map[string]any
-	checkinCalled := 0
-	intlLit := false
+	cnChecked := false
+	intlChecked := false
+	checkinCalls := map[string]int{}
 
 	h.handler = func(method, reqURL string, body []byte) (int, []byte) {
+		intl := strings.Contains(reqURL, "www.workbuddy.ai")
 		switch {
 		case strings.HasSuffix(reqURL, "/v2/billing/meter/checkin-activity-status"):
+			if intl {
+				if intlChecked {
+					return 200, []byte(`{"code":0,"data":{"active":true,"today_checked_in":true,"today_credit":50,"daily_credit":50}}`)
+				}
+				return 200, []byte(`{"code":0,"data":{"active":true,"today_checked_in":false,"daily_credit":50}}`)
+			}
+			if cnChecked {
+				return 200, []byte(`{"code":0,"data":{"active":true,"today_checked_in":true,"today_credit":100,"daily_credit":100}}`)
+			}
 			return 200, []byte(`{"code":0,"data":{"active":true,"today_checked_in":false,"daily_credit":100,"streak_days":4}}`)
 		case strings.HasSuffix(reqURL, "/v2/billing/meter/daily-checkin"):
-			checkinCalled++
+			if intl {
+				checkinCalls["intl"]++
+				intlChecked = true
+				return 200, []byte(`{"code":0,"data":{"credit":50,"streak_days":2,"message":"签到成功"}}`)
+			}
+			checkinCalls["cn"]++
+			cnChecked = true
 			return 200, []byte(`{"code":0,"data":{"credit":100,"streak_days":5,"message":"签到成功"}}`)
-		case strings.HasSuffix(reqURL, "/activity/growth/heatmap"):
-			score := 0
-			if intlLit {
-				score = 1
-			}
-			today := time.Now().In(time.FixedZone("Asia/Shanghai", 8*3600)).Format("2006-01-02")
-			raw, _ := json.Marshal(map[string]any{"code": 0, "data": map[string]any{"cells": []map[string]any{{"date": today, "score": score}}}})
-			return 200, raw
-		case strings.HasSuffix(reqURL, "/v2/report"):
-			var evs []map[string]any
-			if err := json.Unmarshal(body, &evs); err != nil {
-				t.Fatalf("invalid /v2/report body: %v", err)
-			}
-			reportedEvents = append(reportedEvents, evs...)
-			intlLit = true
-			return 200, []byte(`{"code":0,"data":{}}`)
 		case strings.HasSuffix(reqURL, "/billing/meter/get-user-resource-summary"):
 			return 200, []byte(`{"code":0,"data":{"IsPaidUser":false,"SubscriptionPackageName":"Free","CreditGroups":[{"Kind":"plan_base","CycleTotalCapacity":"500","CycleUsedCapacity":"100","CycleRemainCapacity":"400"}]}}`)
 		case strings.HasSuffix(reqURL, "/billing/meter/get-user-resource-paid-packages"):
@@ -324,29 +336,78 @@ func TestCNCheckinGlobalDailyBonusAndQuotaRPC(t *testing.T) {
 		}
 	}
 
-	// 1. CN Check-in claims 100 credits
+	// 1. CN check-in claims 100 credits
 	cnRes, err := s.RunAccountCheckin(context.Background(), "cb-1", h.call, "workbuddy-a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cnRes.Outcome != "claimed" || cnRes.Credit != 100 || cnRes.StreakDays != 5 || checkinCalled != 1 {
-		t.Fatalf("unexpected CN checkin result: %+v (calls=%d)", cnRes, checkinCalled)
+	if cnRes.Outcome != "claimed" || cnRes.Credit != 100 || cnRes.StreakDays != 5 || checkinCalls["cn"] != 1 {
+		t.Fatalf("unexpected CN checkin result: %+v (calls=%v)", cnRes, checkinCalls)
 	}
 
-	// 2. Global daily bonus probes heatmap, reports once, then detects already_lit on repeat
-	intlRes, err := s.RunAccountDailyBonus(context.Background(), "cb-2", h.call, "workbuddy-ai-b")
+	// 2. International check-in claims 50 credits, then reports done on repeat
+	intlRes, err := s.RunAccountCheckin(context.Background(), "cb-2", h.call, "workbuddy-ai-b")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if intlRes.Outcome != "lit" || len(reportedEvents) != 1 || reportedEvents[0]["eventCode"] != "chat_request_send" {
-		t.Fatalf("unexpected Global daily bonus result: %+v (events=%v)", intlRes, reportedEvents)
+	if intlRes.Outcome != "claimed" || intlRes.Credit != 50 || intlRes.StreakDays != 2 || checkinCalls["intl"] != 1 {
+		t.Fatalf("unexpected international checkin result: %+v (calls=%v)", intlRes, checkinCalls)
 	}
-	intlRepeat, err := s.RunAccountDailyBonus(context.Background(), "cb-3", h.call, "workbuddy-ai-b")
+	intlRepeat, err := s.RunAccountCheckin(context.Background(), "cb-3", h.call, "workbuddy-ai-b")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if intlRepeat.Outcome != "already_lit" || len(reportedEvents) != 1 {
-		t.Fatalf("expected already_lit without second report: %+v (events=%d)", intlRepeat, len(reportedEvents))
+	if intlRepeat.Outcome != "done" || checkinCalls["intl"] != 1 {
+		t.Fatalf("expected done without second claim: %+v (calls=%v)", intlRepeat, checkinCalls)
+	}
+
+	var cnStatus, cnClaim, intlStatus, intlClaim, intlSummary, intlPaid, intlFree bool
+	for _, req := range h.requests {
+		ua := strings.Join(req.Headers["User-Agent"], "")
+		cn := strings.Contains(req.URL, "copilot.tencent.com")
+		intl := strings.Contains(req.URL, "www.workbuddy.ai")
+		checkinPath := strings.HasSuffix(req.URL, "/v2/billing/meter/checkin-activity-status") || strings.HasSuffix(req.URL, "/v2/billing/meter/daily-checkin")
+		if checkinPath {
+			switch {
+			case cn:
+				if ua != "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0" {
+					t.Fatalf("CN check-in user agent = %q", ua)
+				}
+				if strings.HasSuffix(req.URL, "/checkin-activity-status") {
+					cnStatus = true
+				} else {
+					cnClaim = true
+				}
+			case intl:
+				if !strings.Contains(ua, "WorkBuddyAI/5.12.5 workbuddy-ai/5.12.5") || !strings.Contains(ua, "Chrome/138.0.7204.251 Electron/37.10.3") {
+					t.Fatalf("international check-in user agent = %q", ua)
+				}
+				if strings.HasSuffix(req.URL, "/checkin-activity-status") {
+					intlStatus = true
+				} else {
+					intlClaim = true
+				}
+			}
+		}
+		if intl {
+			resource := ""
+			switch {
+			case strings.HasSuffix(req.URL, "/billing/meter/get-user-resource-summary"):
+				resource, intlSummary = "summary", true
+			case strings.HasSuffix(req.URL, "/billing/meter/get-user-resource-paid-packages"):
+				resource, intlPaid = "paid packages", true
+			case strings.HasSuffix(req.URL, "/billing/meter/get-user-resource-free-packages"):
+				resource, intlFree = "free packages", true
+			}
+			if resource != "" {
+				if got := strings.Join(req.Headers["Accept-Language"], ""); got != "en" {
+					t.Fatalf("international %s Accept-Language = %q, want en", resource, got)
+				}
+			}
+		}
+	}
+	if !cnStatus || !cnClaim || !intlStatus || !intlClaim || !intlSummary || !intlPaid || !intlFree {
+		t.Fatalf("missing check-in header coverage: cn=%v/%v intl=%v/%v resources=%v/%v/%v", cnStatus, cnClaim, intlStatus, intlClaim, intlSummary, intlPaid, intlFree)
 	}
 
 	// 3. QuotaProvider RPC loads credential via host.auth.get and aggregates plan + 007 extra package
@@ -403,7 +464,7 @@ func TestCNCheckinGlobalDailyBonusAndQuotaRPC(t *testing.T) {
 		t.Fatalf("unexpected dashboard payload: %s err=%v", dashRes.Body, err)
 	}
 
-	// 5. Panel POST /credits, /checkin, /daily-bonus and GET/PUT /settings
+	// 5. Panel POST /credits, /checkin and GET/PUT /settings
 	creditsRes, err := s.HandleManagement(context.Background(), "cb-credits", h.call, http.MethodPost, "/v0/management/plugins/cpa-workbuddy/credits", url.Values{}, []byte(`{"auth_index":"workbuddy-a"}`), "0.2.4")
 	if err != nil || creditsRes.StatusCode != 200 {
 		t.Fatalf("unexpected /credits response: status=%d err=%v", creditsRes.StatusCode, err)
@@ -412,9 +473,18 @@ func TestCNCheckinGlobalDailyBonusAndQuotaRPC(t *testing.T) {
 	if err != nil || checkinRes.StatusCode != 200 {
 		t.Fatalf("unexpected /checkin response: status=%d err=%v", checkinRes.StatusCode, err)
 	}
-	bonusRes, err := s.HandleManagement(context.Background(), "cb-bonus-all", h.call, http.MethodPost, "/v0/management/plugins/cpa-workbuddy/daily-bonus", url.Values{}, []byte(`{}`), "0.2.4")
-	if err != nil || bonusRes.StatusCode != 200 {
-		t.Fatalf("unexpected /daily-bonus response: status=%d err=%v", bonusRes.StatusCode, err)
+	intlCheckinRes, err := s.HandleManagement(context.Background(), "cb-checkin-intl", h.call, http.MethodPost, "/v0/management/plugins/cpa-workbuddy/checkin", url.Values{}, []byte(`{"site":"workbuddy-ai"}`), "0.2.4")
+	if err != nil || intlCheckinRes.StatusCode != 200 {
+		t.Fatalf("unexpected site-filtered /checkin response: status=%d err=%v", intlCheckinRes.StatusCode, err)
+	}
+	var intlCheckinPayload struct {
+		Results []workbuddy.DailyActionResult `json:"results"`
+	}
+	if err := json.Unmarshal(intlCheckinRes.Body, &intlCheckinPayload); err != nil || len(intlCheckinPayload.Results) != 1 || intlCheckinPayload.Results[0].Site != "workbuddy-ai" {
+		t.Fatalf("unexpected site-filtered /checkin payload: %s err=%v", intlCheckinRes.Body, err)
+	}
+	if _, err := s.HandleManagement(context.Background(), "cb-checkin-bad-site", h.call, http.MethodPost, "/v0/management/plugins/cpa-workbuddy/checkin", url.Values{}, []byte(`{"site":"invalid"}`), "0.2.4"); err == nil {
+		t.Fatal("expected invalid site filter to fail")
 	}
 	putSettingsRes, err := s.HandleManagement(context.Background(), "cb-put-cfg", h.call, http.MethodPut, "/v0/management/plugins/cpa-workbuddy/settings", url.Values{}, []byte(`{"cn_model_prefix":false,"intl_model_prefix":true,"auto_checkin_enabled":false,"auto_checkin_time":"10:15"}`), "0.2.4")
 	if err != nil || putSettingsRes.StatusCode != 200 {
@@ -426,28 +496,82 @@ func TestCNCheckinGlobalDailyBonusAndQuotaRPC(t *testing.T) {
 	}
 }
 
-func TestGlobalDailyBonusNoBlindRetryOn500(t *testing.T) {
+func TestCheckinDoesNotFabricateMissingCredit(t *testing.T) {
 	s := workbuddy.New()
 	defer s.Close()
 	intlAuth := parsedIdentity(t, "workbuddy-ai", "")
 	h := newFakeHostHarness(t, []workbuddy.AuthData{intlAuth})
-	reportCalls := 0
 	h.handler = func(method, reqURL string, body []byte) (int, []byte) {
-		if strings.HasSuffix(reqURL, "/activity/growth/heatmap") {
-			return 200, []byte(`{"code":0,"data":{"cells":[{"date":"2026-11-17","score":0}]}}`)
+		switch {
+		case strings.HasSuffix(reqURL, "/v2/billing/meter/checkin-activity-status"):
+			return 200, []byte(`{"code":0,"data":{"active":true,"today_checked_in":false}}`)
+		case strings.HasSuffix(reqURL, "/v2/billing/meter/daily-checkin"):
+			return 200, []byte(`{"code":0,"data":{}}`)
+		default:
+			return 404, []byte(`{}`)
 		}
-		if strings.HasSuffix(reqURL, "/v2/report") {
-			reportCalls++
-			return 500, []byte(`{"error":"upstream"}`)
-		}
-		return 404, []byte(`{}`)
 	}
-	res, err := s.RunAccountDailyBonus(context.Background(), "cb", h.call, "workbuddy-ai-a")
+	res, err := s.RunAccountCheckin(context.Background(), "cb", h.call, "workbuddy-ai-a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Outcome != "failed" || reportCalls != 1 {
-		t.Fatalf("expected single failed attempt without blind retry: res=%+v reportCalls=%d", res, reportCalls)
+	if res.Outcome != "claimed" || res.Credit != 0 || res.Message != "签到成功" {
+		t.Fatalf("expected claimed without fabricated credit: %+v", res)
+	}
+}
+
+func TestIntlCheckinRetriesTransientClaimFailure(t *testing.T) {
+	s := workbuddy.New()
+	defer s.Close()
+	intlAuth := parsedIdentity(t, "workbuddy-ai", "")
+	h := newFakeHostHarness(t, []workbuddy.AuthData{intlAuth})
+	claimCalls := 0
+	h.handler = func(method, reqURL string, body []byte) (int, []byte) {
+		switch {
+		case strings.HasSuffix(reqURL, "/v2/billing/meter/checkin-activity-status"):
+			return 200, []byte(`{"code":0,"data":{"active":true,"today_checked_in":false,"daily_credit":50}}`)
+		case strings.HasSuffix(reqURL, "/v2/billing/meter/daily-checkin"):
+			claimCalls++
+			if claimCalls == 1 {
+				return 500, []byte(`{"error":"upstream"}`)
+			}
+			return 200, []byte(`{"code":0,"data":{"credit":50,"streak_days":2}}`)
+		default:
+			return 404, []byte(`{}`)
+		}
+	}
+	res, err := s.RunAccountCheckin(context.Background(), "cb", h.call, "workbuddy-ai-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != "claimed" || res.Credit != 50 || claimCalls != 2 {
+		t.Fatalf("expected retried international claim: res=%+v claimCalls=%d", res, claimCalls)
+	}
+}
+
+func TestIntlCheckin401RequiresOfficialClient(t *testing.T) {
+	s := workbuddy.New()
+	defer s.Close()
+	intlAuth := parsedIdentity(t, "workbuddy-ai", "")
+	h := newFakeHostHarness(t, []workbuddy.AuthData{intlAuth})
+	h.handler = func(method, reqURL string, body []byte) (int, []byte) {
+		switch {
+		case strings.HasSuffix(reqURL, "/v2/billing/meter/checkin-activity-status"):
+			return 200, []byte(`{"code":0,"data":{"active":true,"today_checked_in":false}}`)
+		case strings.HasSuffix(reqURL, "/v2/billing/meter/daily-checkin"):
+			return 401, []byte(`{"code":401,"msg":"unauthorized"}`)
+		case strings.HasSuffix(reqURL, "/billing/meter/get-user-resource-summary"):
+			return 200, []byte(`{"code":0,"data":{}}`)
+		default:
+			return 404, []byte(`{}`)
+		}
+	}
+	res, err := s.RunAccountCheckin(context.Background(), "cb", h.call, "workbuddy-ai-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != "ineligible" || !strings.Contains(res.Message, "官方客户端") {
+		t.Fatalf("expected official-client-only ineligible result: %+v", res)
 	}
 }
 

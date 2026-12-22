@@ -2,7 +2,6 @@ package workbuddy_test
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,7 +22,7 @@ func TestAutomaticDailyActionsSpreadAcrossAccounts(t *testing.T) {
 		})
 		h.files[3]["disabled"] = true
 		var probes []time.Time
-		var checkins, reports int
+		var checkins int
 		h.handler = func(_, reqURL string, _ []byte) (int, []byte) {
 			switch {
 			case strings.HasSuffix(reqURL, "/checkin-activity-status"):
@@ -32,15 +31,6 @@ func TestAutomaticDailyActionsSpreadAcrossAccounts(t *testing.T) {
 			case strings.HasSuffix(reqURL, "/daily-checkin"):
 				checkins++
 				return 200, []byte(`{"code":0,"data":{"credit":100}}`)
-			case strings.HasSuffix(reqURL, "/activity/growth/heatmap"):
-				// The existing growth flow re-reads the heatmap after reporting.
-				if reports == 0 {
-					probes = append(probes, time.Now())
-				}
-				return schedulerHeatmap(t)
-			case strings.HasSuffix(reqURL, "/v2/report"):
-				reports++
-				return 200, []byte(`{"code":0,"data":{}}`)
 			default:
 				return 404, []byte(`{}`)
 			}
@@ -48,8 +38,8 @@ func TestAutomaticDailyActionsSpreadAcrossAccounts(t *testing.T) {
 		s.EnsureScheduler(h.call)
 		time.Sleep(12*time.Hour + time.Second)
 		synctest.Wait()
-		if len(probes) != 3 || checkins != 2 || reports != 1 {
-			t.Fatalf("got %d probes, %d CN submissions, %d global reports; want 3, 2, 1", len(probes), checkins, reports)
+		if len(probes) != 3 || checkins != 3 {
+			t.Fatalf("got %d probes, %d submissions; want 3, 3", len(probes), checkins)
 		}
 		if probes[0].Before(start.Add(6*time.Hour)) || probes[2].After(start.Add(12*time.Hour)) {
 			t.Errorf("probes outside [06:00, 12:00]: %v", probes)
@@ -60,7 +50,7 @@ func TestAutomaticDailyActionsSpreadAcrossAccounts(t *testing.T) {
 			}
 		}
 		st := s.SchedulerSnapshot()
-		if st.Running || st.LastRunAt == nil || !strings.Contains(st.LastRunSummary, "新签到 2，新点亮 1") {
+		if st.Running || st.LastRunAt == nil || !strings.Contains(st.LastRunSummary, "新签到 3") {
 			t.Errorf("missing daily run summary: %+v", st)
 		}
 	})
@@ -198,15 +188,4 @@ func schedulerTestMidnight() time.Time {
 		time.Sleep(time.Until(midnight))
 	}
 	return midnight
-}
-
-func schedulerHeatmap(t *testing.T) (int, []byte) {
-	t.Helper()
-	today := time.Now().In(time.FixedZone("UTC+8", 8*3600)).Format("2006-01-02")
-	raw, err := json.Marshal(map[string]any{"code": 0, "data": map[string]any{"cells": []map[string]any{{"date": today, "score": 0}}}})
-	if err != nil {
-		t.Error(err)
-		return 500, nil
-	}
-	return 200, raw
 }

@@ -83,7 +83,7 @@ func ConfigFields() []ConfigField {
 			Name:        "auto_checkin_enabled",
 			Type:        "boolean",
 			Default:     true,
-			Description: "Enable daily scheduled check-in (CN) and growth bonus report (Global)",
+			Description: "Enable daily scheduled check-in (CN and Global)",
 		},
 		{
 			Name:        "auto_checkin_time",

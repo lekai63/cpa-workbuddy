@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// SchedulerStatus exposes the daily auto-checkin / daily-bonus schedule state.
+// SchedulerStatus exposes the daily auto-checkin schedule state.
 type SchedulerStatus struct {
 	Enabled        bool       `json:"enabled"`
 	AnchorTime     string     `json:"anchor_time"`
@@ -298,8 +298,8 @@ func (s *Service) executeScheduledAccount(call func(string, []byte) ([]byte, err
 	if err != nil {
 		return dailyActionLoadFailure(entry, err), scheduledRan
 	}
-	res, ran := s.runDailyActionRecord(context.WithValue(ctx, scheduledSubmissionKey{}, submit), "", guardedCall, rec, "all")
-	confirmed := res.Outcome == "claimed" || res.Outcome == "done" || res.Outcome == "lit" || res.Outcome == "already_lit"
+	res := s.runAccountCheckinRecord(context.WithValue(ctx, scheduledSubmissionKey{}, submit), "", guardedCall, rec)
+	confirmed := res.Outcome == "claimed" || res.Outcome == "done"
 	if confirmed || submit.uncertain {
 		state := scheduledIdentityState{windowDay: window.day}
 		// Use submission date, not response date: a synchronous host call
@@ -311,9 +311,6 @@ func (s *Service) executeScheduledAccount(call func(string, []byte) ([]byte, err
 	}
 	if unavailable {
 		return res, scheduledUnavailable
-	}
-	if !ran {
-		return res, scheduledSkipped
 	}
 	return res, scheduledRan
 }
@@ -338,7 +335,7 @@ func (s *Service) finishScheduledWindow(call func(string, []byte) ([]byte, error
 	s.schedState.LastRunSummary = summary
 	s.schedMu.Unlock()
 
-	emitHostLog(call, "", "info", "WorkBuddy daily scheduled check-in/bonus finished", map[string]any{
+	emitHostLog(call, "", "info", "WorkBuddy daily scheduled check-in finished", map[string]any{
 		"summary": summary,
 		"count":   len(results),
 		"missed":  missed,
@@ -368,20 +365,18 @@ func summarizeDailyResults(results []DailyActionResult, err error) string {
 	if len(results) == 0 {
 		return "无可用账号"
 	}
-	var claimed, lit, done, failed int
+	var claimed, done, failed int
 	for _, r := range results {
 		switch r.Outcome {
 		case "claimed":
 			claimed++
-		case "lit":
-			lit++
-		case "done", "already_lit":
+		case "done":
 			done++
 		case "failed":
 			failed++
 		}
 	}
-	return fmt.Sprintf("总计 %d 个账号：新签到 %d，新点亮 %d，已完成 %d，失败 %d", len(results), claimed, lit, done, failed)
+	return fmt.Sprintf("总计 %d 个账号：新签到 %d，已完成 %d，失败 %d", len(results), claimed, done, failed)
 }
 
 // ComputeNextJitteredRun picks the next execution timestamp at anchorTime (HH:MM)

@@ -3,8 +3,6 @@ package workbuddy
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -16,10 +14,8 @@ import (
 )
 
 const (
-	cnCheckinStatusPath      = "/v2/billing/meter/checkin-activity-status"
-	cnDailyCheckinPath       = "/v2/billing/meter/daily-checkin"
-	intlHeatmapPath          = "/activity/growth/heatmap"
-	intlReportPath           = "/v2/report"
+	checkinStatusPath        = "/v2/billing/meter/checkin-activity-status"
+	dailyCheckinPath         = "/v2/billing/meter/daily-checkin"
 	resourceSummaryPath      = "/billing/meter/get-user-resource-summary"
 	resourcePaidPackagesPath = "/billing/meter/get-user-resource-paid-packages"
 	resourceFreePackagesPath = "/billing/meter/get-user-resource-free-packages"
@@ -120,18 +116,16 @@ type QuotaSnapshot struct {
 	FetchedAt   time.Time          `json:"fetched_at"`
 }
 
-// DailyActionResult captures the result of a CN check-in or Global daily growth bonus probe/trigger.
+// DailyActionResult captures the result of a daily check-in probe or claim.
 type DailyActionResult struct {
 	AuthIndex   string    `json:"auth_index"`
 	AuthID      string    `json:"auth_id"`
 	Label       string    `json:"label,omitempty"`
 	Site        string    `json:"site"`
-	Kind        string    `json:"kind"`    // checkin | daily_bonus
-	Outcome     string    `json:"outcome"` // claimed | done | lit | already_lit | inactive | ineligible | skipped | failed
+	Kind        string    `json:"kind"`    // checkin
+	Outcome     string    `json:"outcome"` // claimed | done | pending | inactive | ineligible | failed
 	Credit      float64   `json:"credit,omitempty"`
 	StreakDays  int       `json:"streak_days,omitempty"`
-	TodayScore  int       `json:"today_score,omitempty"`
-	TodayDate   string    `json:"today_date,omitempty"`
 	Message     string    `json:"message,omitempty"`
 	PerformedAt time.Time `json:"performed_at"`
 }
@@ -765,23 +759,16 @@ func clampFraction(v float64) float64 {
 	return v
 }
 
-// ProbeAccountDailyStatus inspects today's check-in (CN) or growth heatmap (Global) without mutating.
+// ProbeAccountDailyStatus inspects today's check-in status without mutating.
 func (s *Service) ProbeAccountDailyStatus(ctx context.Context, callbackID string, call func(string, []byte) ([]byte, error), rec hostAuthRecord) (DailyActionResult, hostAuthRecord, error) {
-	if rec.Site.id == "workbuddy" {
-		res, nextRec, err := s.probeCNCheckin(ctx, callbackID, call, rec)
-		if err == nil {
-			s.cacheDailyStatus(nextRec.AuthIndex, res)
-		}
-		return res, nextRec, err
-	}
-	res, nextRec, err := s.probeGlobalHeatmap(ctx, callbackID, call, rec)
+	res, nextRec, err := s.probeCheckin(ctx, callbackID, call, rec)
 	if err == nil {
 		s.cacheDailyStatus(nextRec.AuthIndex, res)
 	}
 	return res, nextRec, err
 }
 
-// RunAccountCheckin executes CN daily check-in (100 credits) for a domestic WorkBuddy credential.
+// RunAccountCheckin executes daily check-in for a domestic or international WorkBuddy credential.
 func (s *Service) RunAccountCheckin(ctx context.Context, callbackID string, call func(string, []byte) ([]byte, error), authIndex string) (DailyActionResult, error) {
 	rec, err := s.resolveAuthRecord(ctx, callbackID, call, authIndex, nil)
 	if err != nil {
@@ -795,20 +782,7 @@ func (s *Service) runAccountCheckinRecord(ctx context.Context, callbackID string
 	mu.Lock()
 	defer mu.Unlock()
 
-	if rec.Site.id != "workbuddy" {
-		return DailyActionResult{
-			AuthIndex:   rec.AuthIndex,
-			AuthID:      rec.Auth.ID,
-			Label:       rec.Auth.Label,
-			Site:        rec.Site.id,
-			Kind:        "checkin",
-			Outcome:     "skipped",
-			Message:     "国内每日签到仅适用于 WorkBuddy 国内版账号",
-			PerformedAt: time.Now().UTC(),
-		}
-	}
-
-	res, nextRec := s.executeCNCheckin(ctx, callbackID, call, rec)
+	res, nextRec := s.executeCheckin(ctx, callbackID, call, rec)
 	s.cacheDailyStatus(nextRec.AuthIndex, res)
 	if res.Outcome == "claimed" || res.Outcome == "done" {
 		if snap, _, qErr := s.fetchQuotaWithRefresh(ctx, callbackID, call, nextRec); qErr == nil {
@@ -818,39 +792,7 @@ func (s *Service) runAccountCheckinRecord(ctx context.Context, callbackID string
 	return res
 }
 
-// RunAccountDailyBonus executes Global growth center daily bonus (30/50 credits) via heatmap probe + /v2/report.
-func (s *Service) RunAccountDailyBonus(ctx context.Context, callbackID string, call func(string, []byte) ([]byte, error), authIndex string) (DailyActionResult, error) {
-	rec, err := s.resolveAuthRecord(ctx, callbackID, call, authIndex, nil)
-	if err != nil {
-		return DailyActionResult{}, err
-	}
-	return s.runAccountDailyBonusRecord(ctx, callbackID, call, rec), nil
-}
-
-func (s *Service) runAccountDailyBonusRecord(ctx context.Context, callbackID string, call func(string, []byte) ([]byte, error), rec hostAuthRecord) DailyActionResult {
-	mu := s.accountLock(rec.AuthIndex)
-	mu.Lock()
-	defer mu.Unlock()
-
-	if rec.Site.id != "workbuddy-ai" {
-		return DailyActionResult{
-			AuthIndex:   rec.AuthIndex,
-			AuthID:      rec.Auth.ID,
-			Label:       rec.Auth.Label,
-			Site:        rec.Site.id,
-			Kind:        "daily_bonus",
-			Outcome:     "skipped",
-			Message:     "国际成长中心每日点亮仅适用于 WorkBuddy AI 国际版账号",
-			PerformedAt: time.Now().UTC(),
-		}
-	}
-
-	res, nextRec := s.executeGlobalDailyBonus(ctx, callbackID, call, rec)
-	s.cacheDailyStatus(nextRec.AuthIndex, res)
-	return res
-}
-
-type cnCheckinStatusDTO struct {
+type checkinStatusDTO struct {
 	Active           bool      `json:"active"`
 	TodayCheckedIn   bool      `json:"today_checked_in"`
 	TodayCheckedInCC bool      `json:"todayCheckedIn"`
@@ -859,13 +801,13 @@ type cnCheckinStatusDTO struct {
 	StreakDays       int       `json:"streak_days"`
 }
 
-type cnCheckinResultDTO struct {
+type checkinResultDTO struct {
 	Credit     flexFloat `json:"credit"`
 	StreakDays int       `json:"streak_days"`
 	Message    string    `json:"message"`
 }
 
-func (s *Service) probeCNCheckin(ctx context.Context, callbackID string, call func(string, []byte) ([]byte, error), rec hostAuthRecord) (DailyActionResult, hostAuthRecord, error) {
+func (s *Service) probeCheckin(ctx context.Context, callbackID string, call func(string, []byte) ([]byte, error), rec hostAuthRecord) (DailyActionResult, hostAuthRecord, error) {
 	now := time.Now().UTC()
 	res := DailyActionResult{
 		AuthIndex:   rec.AuthIndex,
@@ -875,16 +817,16 @@ func (s *Service) probeCNCheckin(ctx context.Context, callbackID string, call fu
 		Kind:        "checkin",
 		PerformedAt: now,
 	}
-	var st cnCheckinStatusDTO
-	_, err := callWorkBuddyAPI(ctx, rec, callbackID, call, http.MethodPost, cnCheckinStatusPath, []byte("{}"), &st)
+	var st checkinStatusDTO
+	_, err := callWorkBuddyAPI(ctx, rec, callbackID, call, http.MethodPost, checkinStatusPath, []byte("{}"), &st)
 	if err != nil && isAPIUnauthorized(err) {
 		if refreshed, rErr := s.refreshAndSaveRecord(ctx, callbackID, call, rec); rErr == nil {
 			rec = refreshed
-			_, err = callWorkBuddyAPI(ctx, rec, callbackID, call, http.MethodPost, cnCheckinStatusPath, []byte("{}"), &st)
+			_, err = callWorkBuddyAPI(ctx, rec, callbackID, call, http.MethodPost, checkinStatusPath, []byte("{}"), &st)
 		}
 	}
 	if err != nil {
-		if apiErr, ok := err.(*apiCallError); ok && apiErr.code == 1001 {
+		if apiErr, ok := err.(*apiCallError); ok && (apiErr.code == 1001 || apiErr.code == 10001) {
 			res.Outcome = "done"
 			res.Message = "今日已签到"
 			return res, rec, nil
@@ -913,8 +855,8 @@ func (s *Service) probeCNCheckin(ctx context.Context, callbackID string, call fu
 	return res, rec, nil
 }
 
-func (s *Service) executeCNCheckin(ctx context.Context, callbackID string, call func(string, []byte) ([]byte, error), rec hostAuthRecord) (DailyActionResult, hostAuthRecord) {
-	res, rec, err := s.probeCNCheckin(ctx, callbackID, call, rec)
+func (s *Service) executeCheckin(ctx context.Context, callbackID string, call func(string, []byte) ([]byte, error), rec hostAuthRecord) (DailyActionResult, hostAuthRecord) {
+	res, rec, err := s.probeCheckin(ctx, callbackID, call, rec)
 	if err != nil {
 		res.Outcome = "failed"
 		res.Message = err.Error()
@@ -927,19 +869,18 @@ func (s *Service) executeCNCheckin(ctx context.Context, callbackID string, call 
 
 	const maxAttempts = 3
 	for attempt := range maxAttempts {
-		var got cnCheckinResultDTO
-		_, err := callWorkBuddyAPI(ctx, rec, callbackID, call, http.MethodPost, cnDailyCheckinPath, []byte("{}"), &got)
+		var got checkinResultDTO
+		_, err := callWorkBuddyAPI(ctx, rec, callbackID, call, http.MethodPost, dailyCheckinPath, []byte("{}"), &got)
 		if err == nil {
 			res.Outcome = "claimed"
 			res.Credit = float64(got.Credit)
-			if res.Credit <= 0 {
-				res.Credit = 100
-			}
 			res.StreakDays = got.StreakDays
 			if strings.TrimSpace(got.Message) != "" {
 				res.Message = got.Message
-			} else {
+			} else if res.Credit > 0 {
 				res.Message = fmt.Sprintf("签到成功，获得 %.0f 积分", res.Credit)
+			} else {
+				res.Message = "签到成功"
 			}
 			res.PerformedAt = time.Now().UTC()
 			return res, rec
@@ -1012,148 +953,14 @@ func (s *Service) executeCNCheckin(ctx context.Context, callbackID string, call 
 	return res, rec
 }
 
-type heatmapCellDTO struct {
-	Date        string `json:"date"`
-	Score       int    `json:"score"`
-	HasNewBuddy bool   `json:"has_new_buddy"`
-}
-
-type heatmapDTO struct {
-	Cells []heatmapCellDTO `json:"cells"`
-}
-
-func (s *Service) probeGlobalHeatmap(ctx context.Context, callbackID string, call func(string, []byte) ([]byte, error), rec hostAuthRecord) (DailyActionResult, hostAuthRecord, error) {
-	now := time.Now().UTC()
-	res := DailyActionResult{
-		AuthIndex:   rec.AuthIndex,
-		AuthID:      rec.Auth.ID,
-		Label:       rec.Auth.Label,
-		Site:        rec.Site.id,
-		Kind:        "daily_bonus",
-		PerformedAt: now,
-	}
-	var hm heatmapDTO
-	_, err := callWorkBuddyAPI(ctx, rec, callbackID, call, http.MethodGet, intlHeatmapPath, nil, &hm)
-	if err != nil && isAPIUnauthorized(err) {
-		if refreshed, rErr := s.refreshAndSaveRecord(ctx, callbackID, call, rec); rErr == nil {
-			rec = refreshed
-			_, err = callWorkBuddyAPI(ctx, rec, callbackID, call, http.MethodGet, intlHeatmapPath, nil, &hm)
+// RunAllDailyActions executes daily check-in across enabled WorkBuddy credentials.
+// siteFilter limits execution to one site ("workbuddy" or "workbuddy-ai"); empty means all.
+func (s *Service) RunAllDailyActions(ctx context.Context, callbackID string, call func(string, []byte) ([]byte, error), siteFilter string) ([]DailyActionResult, error) {
+	if siteFilter != "" {
+		if _, ok := selectSite(siteFilter); !ok {
+			return nil, failure("invalid_request", "site must be workbuddy or workbuddy-ai", 400)
 		}
 	}
-	if err != nil {
-		return res, rec, err
-	}
-	todayBJ := time.Now().In(beijingLocation).Format("2006-01-02")
-	var cell *heatmapCellDTO
-	for i := range hm.Cells {
-		if hm.Cells[i].Date == todayBJ {
-			cell = &hm.Cells[i]
-			break
-		}
-	}
-	if cell == nil && len(hm.Cells) > 0 {
-		cell = &hm.Cells[len(hm.Cells)-1]
-	}
-	if cell != nil {
-		res.TodayDate = cell.Date
-		res.TodayScore = cell.Score
-		if cell.Score > 0 {
-			res.Outcome = "already_lit"
-			res.Message = fmt.Sprintf("今日已点亮（score=%d），奖励次日自动发放", cell.Score)
-			return res, rec, nil
-		}
-	}
-	res.Outcome = "pending"
-	res.Message = "今日成长热力图未点亮"
-	return res, rec, nil
-}
-
-func (s *Service) executeGlobalDailyBonus(ctx context.Context, callbackID string, call func(string, []byte) ([]byte, error), rec hostAuthRecord) (DailyActionResult, hostAuthRecord) {
-	res, rec, err := s.probeGlobalHeatmap(ctx, callbackID, call, rec)
-	if err != nil {
-		res.Outcome = "failed"
-		res.Message = err.Error()
-		res.PerformedAt = time.Now().UTC()
-		return res, rec
-	}
-	if res.Outcome == "already_lit" {
-		return res, rec
-	}
-
-	payload, err := buildGrowthReportPayload(rec.Stored.UID, time.Now().UnixMilli())
-	if err != nil {
-		res.Outcome = "failed"
-		res.Message = err.Error()
-		res.PerformedAt = time.Now().UTC()
-		return res, rec
-	}
-
-	// Never blindly retry /v2/report on ambiguous failures to avoid double-counting score.
-	_, err = callWorkBuddyAPI(ctx, rec, callbackID, call, http.MethodPost, intlReportPath, payload, nil)
-	if err != nil && isAPIUnauthorized(err) {
-		if refreshed, rErr := s.refreshAndSaveRecord(ctx, callbackID, call, rec); rErr == nil {
-			rec = refreshed
-			_, err = callWorkBuddyAPI(ctx, rec, callbackID, call, http.MethodPost, intlReportPath, payload, nil)
-		}
-	}
-	res.PerformedAt = time.Now().UTC()
-	if err != nil {
-		res.Outcome = "failed"
-		res.Message = err.Error()
-		return res, rec
-	}
-
-	// Re-probe heatmap best-effort so score updates immediately in UI when upstream reflects it.
-	if after, nextRec, pErr := s.probeGlobalHeatmap(ctx, callbackID, call, rec); pErr == nil {
-		rec = nextRec
-		res.TodayDate = after.TodayDate
-		res.TodayScore = after.TodayScore
-	}
-	res.Outcome = "lit"
-	res.Credit = 30
-	res.Message = "已上报今日活跃点亮（Free 30 / Pro 50 积分将在次日自动到账）"
-	return res, rec
-}
-
-func buildGrowthReportPayload(uid string, nowMs int64) ([]byte, error) {
-	convID := "wb-" + newUUIDLikeHex()
-	reqID := "wb-" + newUUIDLikeHex()
-	events := []map[string]any{{
-		"eventCode":            "chat_request_send",
-		"timestamp":            nowMs,
-		"mode":                 "craft",
-		"conversationId":       convID,
-		"requestId":            reqID,
-		"inputLength":          12,
-		"requestModelId":       "deepseek-v4-flash",
-		"requestModelName":     "DeepSeek V4 Flash",
-		"mentionContexts":      []string{},
-		"knowledgeId":          []string{},
-		"knowledgeName":        []string{},
-		"presentAt":            nowMs,
-		"rootRequestId":        reqID,
-		"parentConversationId": convID,
-		"agentName":            "default",
-		"agentType":            "conversation",
-		"userId":               uid,
-	}}
-	return json.Marshal(events)
-}
-
-func newUUIDLikeHex() string {
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return strconv.FormatInt(time.Now().UnixNano(), 16)
-	}
-	raw[6] = (raw[6] & 0x0f) | 0x40
-	raw[8] = (raw[8] & 0x3f) | 0x80
-	encoded := hex.EncodeToString(raw[:])
-	return encoded[0:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:32]
-}
-
-// RunAllDailyActions executes CN check-in or Global daily bonus across all enabled WorkBuddy credentials.
-// targetKind may be "all", "checkin", or "daily_bonus".
-func (s *Service) RunAllDailyActions(ctx context.Context, callbackID string, call func(string, []byte) ([]byte, error), targetKind string) ([]DailyActionResult, error) {
 	call = s.bindHostCall(call)
 	entries, err := hostAuthList(call)
 	if err != nil {
@@ -1167,29 +974,24 @@ func (s *Service) RunAllDailyActions(ctx context.Context, callbackID string, cal
 		if entry.Disabled || entry.AuthIndex == "" {
 			continue
 		}
-		rec, err := s.resolveAuthRecord(ctx, callbackID, call, entry.AuthIndex, nil)
+		rec, err := hostAuthGet(call, entry.AuthIndex)
+		if err != nil {
+			if siteFilter == "" {
+				results = append(results, dailyActionLoadFailure(entry, err))
+			}
+			continue
+		}
+		if siteFilter != "" && rec.Site.id != siteFilter {
+			continue
+		}
+		rec, err = s.ensureFreshCredential(ctx, callbackID, call, rec)
 		if err != nil {
 			results = append(results, dailyActionLoadFailure(entry, err))
 			continue
 		}
-		if res, ran := s.runDailyActionRecord(ctx, callbackID, call, rec, targetKind); ran {
-			results = append(results, res)
-		}
+		results = append(results, s.runAccountCheckinRecord(ctx, callbackID, call, rec))
 	}
 	return results, nil
-}
-
-func (s *Service) runDailyActionRecord(ctx context.Context, callbackID string, call func(string, []byte) ([]byte, error), rec hostAuthRecord, targetKind string) (DailyActionResult, bool) {
-	if rec.Site.id == "workbuddy" {
-		if targetKind == "daily_bonus" {
-			return DailyActionResult{}, false
-		}
-		return s.runAccountCheckinRecord(ctx, callbackID, call, rec), true
-	}
-	if targetKind == "checkin" || targetKind == "daily_bonus" && rec.Site.id != "workbuddy-ai" {
-		return DailyActionResult{}, false
-	}
-	return s.runAccountDailyBonusRecord(ctx, callbackID, call, rec), true
 }
 
 func dailyActionLoadFailure(entry hostAuthEntry, err error) DailyActionResult {
@@ -1219,7 +1021,7 @@ func dailySubmissionRejected(path string, err error) bool {
 	if apiErr.invalidToken || apiErr.status == http.StatusUnauthorized {
 		return true
 	}
-	if path != cnDailyCheckinPath || apiErr.status >= 500 {
+	if path != dailyCheckinPath || apiErr.status >= 500 {
 		return false
 	}
 	switch apiErr.code {
@@ -1227,6 +1029,18 @@ func dailySubmissionRejected(path string, err error) bool {
 		return true
 	}
 	return false
+}
+
+func applySiteAPIHeaders(headers map[string][]string, siteID, path string) {
+	if siteID != "workbuddy-ai" {
+		return
+	}
+	switch path {
+	case checkinStatusPath, dailyCheckinPath:
+		headers["User-Agent"] = []string{workbuddyAICheckinUserAgent()}
+	case resourceSummaryPath, resourcePaidPackagesPath, resourceFreePackagesPath:
+		headers["Accept-Language"] = []string{"en"}
+	}
 }
 
 func callWorkBuddyAPI(ctx context.Context, rec hostAuthRecord, callbackID string, call func(string, []byte) ([]byte, error), method, path string, body []byte, target any) (_ json.RawMessage, resultErr error) {
@@ -1244,6 +1058,7 @@ func callWorkBuddyAPI(ctx context.Context, rec hostAuthRecord, callbackID string
 	if method != http.MethodGet {
 		headers["Content-Type"] = []string{"application/json"}
 	}
+	applySiteAPIHeaders(headers, rec.Site.id, path)
 	rawReq, err := json.Marshal(hostRequest{
 		Method:         method,
 		URL:            rec.Site.endpoint + path,
@@ -1255,7 +1070,7 @@ func callWorkBuddyAPI(ctx context.Context, rec hostAuthRecord, callbackID string
 		return nil, failure("internal_error", "cannot encode host HTTP request", 500)
 	}
 	var submit *scheduledSubmission
-	if path == cnDailyCheckinPath || path == intlReportPath {
+	if path == dailyCheckinPath {
 		submit, _ = ctx.Value(scheduledSubmissionKey{}).(*scheduledSubmission)
 	}
 	if submit != nil {

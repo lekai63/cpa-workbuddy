@@ -3052,16 +3052,16 @@
 
             <div class="strip-cell">
               <div class="cell-label">
-                <span>今日签到 / 点亮</span>
+                <span>今日签到</span>
                 <span class="cell-accent-bar" style="--cell-accent: var(--amber-color)"></span>
               </div>
               <div id="valDailyDone" class="cell-value">--</div>
               <div class="cell-inline-actions">
-                <button type="button" id="btnCheckinAll" class="btn btn-secondary btn-xs" onclick="runBatch('/checkin', 'btnCheckinAll', '国内一键签到')" disabled>
+                <button type="button" id="btnCheckinAll" class="btn btn-secondary btn-xs" onclick="runBatch('国内一键签到', 'workbuddy')" disabled>
                   <span>国内签到</span>
                 </button>
-                <button type="button" id="btnBonusAll" class="btn btn-secondary btn-xs" onclick="runBatch('/daily-bonus', 'btnBonusAll', '国际一键点亮')" disabled>
-                  <span>国际点亮</span>
+                <button type="button" id="btnIntlCheckinAll" class="btn btn-secondary btn-xs" onclick="runBatch('国际一键签到', 'workbuddy-ai')" disabled>
+                  <span>国际签到</span>
                 </button>
               </div>
               <div id="valDailyDesc" class="cell-desc">待检测</div>
@@ -3380,8 +3380,8 @@
             <div class="section-card-header">
               <span class="section-index-badge">02</span>
               <div class="section-card-heading">
-                <h3 class="section-card-title">每日自动签到与点亮调度</h3>
-                <p class="section-card-desc">在每日基准时间前后 ±3 小时内为各账号随机分配时段，错开自动签到与点亮请求。</p>
+                <h3 class="section-card-title">每日自动签到调度</h3>
+                <p class="section-card-desc">在每日基准时间前后 ±3 小时内为各账号随机分配时段，错开自动签到请求。</p>
               </div>
             </div>
 
@@ -3389,7 +3389,7 @@
               <div class="field-row">
                 <div class="field-copy">
                   <label class="field-title" for="cfgAutoEnabled">开启每日自动执行</label>
-                  <span class="field-hint">国内自动签到 +100 积分，国际自动上报热力图点亮 (+30/50)</span>
+                  <span class="field-hint">国内自动签到 +100 积分，国际自动签到 Free 25 / Pro 50 / Pro+ 100 / Ultra 200 积分</span>
                 </div>
                 <div class="field-control">
                   <label class="toggle-switch">
@@ -3955,20 +3955,20 @@
       if (checkinBatchBtn) {
         const noCnWork = !hasData || cnCount === 0 || cnPending === 0;
         checkinBatchBtn.disabled = busy || noCnWork;
-        setButtonContent(checkinBatchBtn, activeBatchOp === "checkin", "签到中...", "国内签到", ICONS.spark, cnPending);
+        setButtonContent(checkinBatchBtn, activeBatchOp === "checkin:workbuddy", "签到中...", "国内签到", ICONS.spark, cnPending);
         checkinBatchBtn.title = !hasData
           ? "等待数据加载"
           : (cnCount === 0 ? "暂无国内账号" : (cnPending === 0 ? "全部国内账号今日已签到" : "执行国内一键签到"));
       }
 
-      const bonusBatchBtn = el("btnBonusAll");
-      if (bonusBatchBtn) {
+      const intlCheckinBatchBtn = el("btnIntlCheckinAll");
+      if (intlCheckinBatchBtn) {
         const noIntlWork = !hasData || intlCount === 0 || intlPending === 0;
-        bonusBatchBtn.disabled = busy || noIntlWork;
-        setButtonContent(bonusBatchBtn, activeBatchOp === "daily-bonus", "点亮中...", "国际点亮", ICONS.bolt, intlPending);
-        bonusBatchBtn.title = !hasData
+        intlCheckinBatchBtn.disabled = busy || noIntlWork;
+        setButtonContent(intlCheckinBatchBtn, activeBatchOp === "checkin:workbuddy-ai", "签到中...", "国际签到", ICONS.bolt, intlPending);
+        intlCheckinBatchBtn.title = !hasData
           ? "等待数据加载"
-          : (intlCount === 0 ? "暂无国际账号" : (intlPending === 0 ? "全部国际账号今日已点亮" : "执行国际一键点亮"));
+          : (intlCount === 0 ? "暂无国际账号" : (intlPending === 0 ? "全部国际账号今日已签到" : "执行国际一键签到"));
       }
 
       document.querySelectorAll(".account-action-ready").forEach(button => {
@@ -4879,11 +4879,9 @@
       const d = acc.daily_status;
       if (!d) return makeBadge("未检测", "badge-subtle");
       switch (d.outcome) {
-        case "claimed": return makeBadge("已签到 +" + formatCredits(d.credit || 100), "badge-success", true);
+        case "claimed": return makeBadge(d.credit > 0 ? "已签到 +" + formatCredits(d.credit) : "今日已签", "badge-success", true);
         case "done": return makeBadge("今日已签", "badge-success", true);
-        case "lit": return makeBadge("已点亮 (次日发放)", "badge-success", true);
-        case "already_lit": return makeBadge("今日已点亮", "badge-success", true);
-        case "pending": return makeBadge(acc.site === "workbuddy" ? "待签到" : "待点亮", "badge-warning", true);
+        case "pending": return makeBadge("待签到", "badge-warning", true);
         case "inactive": return makeBadge("活动未开启", "badge-subtle");
         case "ineligible": return makeBadge("不可用", "badge-warning");
         case "failed": return makeBadge("失败", "badge-danger", true);
@@ -5196,9 +5194,9 @@
       if (dBusy) {
         setButtonContent(dBtn, true, "...", "...");
       } else if (completedToday) {
-        dBtn.textContent = acc.site === "workbuddy" ? "已签到" : "已点亮";
+        dBtn.textContent = "已签到";
       } else {
-        dBtn.textContent = acc.site === "workbuddy" ? "签到" : "点亮";
+        dBtn.textContent = "签到";
       }
       const dailyUnavailable = acc.disabled || completedToday || dBusy;
       if (!dailyUnavailable) dBtn.className += " account-action-ready";
@@ -5570,14 +5568,14 @@
         ? `总额度 ${formatCredits(totSum)} · 近期到期 ${formatCredits(expSum)}`
         : `总额度 ${formatCredits(totSum)}`;
       el("valDailyDone").textContent = `${dailyDone} / ${all.length}`;
-      el("valDailyDesc").textContent = all.length === 0 ? "暂无账号" : `国内已签 ${cnDone} · 国际已亮 ${intlDone}`;
+      el("valDailyDesc").textContent = all.length === 0 ? "暂无账号" : `国内已签 ${cnDone} · 国际已签 ${intlDone}`;
 
       renderCredentialsList();
       syncAllIndicators(true);
     }
 
     function isDailyCompleted(acc) {
-      return !!(acc && acc.daily_status && ["claimed", "done", "lit", "already_lit"].includes(acc.daily_status.outcome));
+      return !!(acc && acc.daily_status && ["claimed", "done"].includes(acc.daily_status.outcome));
     }
 
     // ---- Account Models Modal ----
@@ -5849,16 +5847,15 @@
       busyKeys.add("d:" + acc.auth_index);
       renderDashboard();
       try {
-        const endpoint = acc.site === "workbuddy" ? "/checkin" : "/daily-bonus";
-        const res = await apiFetch(MGMT_BASE + endpoint, {
+        const res = await apiFetch(MGMT_BASE + "/checkin", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ auth_index: acc.auth_index })
         });
         await loadDashboard(false);
         const item = (res.results && res.results[0]) || res;
-        const ok = item.outcome !== "failed";
-        showToast(`${formatAccountName(acc.label || acc.auth_index)}: ${item.message || item.outcome}`, ok ? "success" : "error");
+        const ok = item.outcome === "claimed" || item.outcome === "done";
+        showToast(`${formatAccountName(acc.label || acc.auth_index)}: ${item.message || item.outcome}`, ok ? "success" : (item.outcome === "failed" ? "error" : "info"));
       } catch (err) {
         if (err.status !== 401) showToast("执行失败：" + err.message, "error");
       } finally {
@@ -5867,20 +5864,21 @@
       }
     }
 
-    async function runBatch(endpoint, btnId, label) {
+    async function runBatch(label, site) {
       if (toolbarBusy()) return;
-      activeBatchOp = endpoint === "/checkin" ? "checkin" : "daily-bonus";
+      activeBatchOp = "checkin:" + site;
       updateToolbarButtons();
       try {
-        const res = await apiFetch(MGMT_BASE + endpoint, {
+        const res = await apiFetch(MGMT_BASE + "/checkin", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: "{}"
+          body: JSON.stringify(site ? { site } : {})
         });
         await loadDashboard(false);
         const results = res.results || [];
-        const okCount = results.filter(r => r.outcome !== "failed").length;
-        showToast(`${label}完成：处理 ${results.length} 个，成功/已完成 ${okCount} 个`, "success");
+        const okCount = results.filter(r => r.outcome === "claimed" || r.outcome === "done").length;
+        const toastType = okCount === results.length ? "success" : (okCount === 0 ? "error" : "info");
+        showToast(`${label}完成：处理 ${results.length} 个，成功/已完成 ${okCount} 个`, toastType);
       } catch (err) {
         if (err.status !== 401) showToast(`${label}失败：` + err.message, "error");
       } finally {
