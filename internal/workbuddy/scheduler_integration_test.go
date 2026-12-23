@@ -2,6 +2,7 @@ package workbuddy_test
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -176,6 +177,74 @@ func TestAutomaticDailyActionsRespectAccountsDisabledAfterPlanning(t *testing.T)
 		synctest.Wait()
 		if probes != 0 {
 			t.Errorf("got %d requests after disabling planned accounts; want none", probes)
+		}
+	})
+}
+
+func TestAutomaticDailyActionsRecordLastRunBeforeWindowEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := schedulerTestMidnight()
+		s := workbuddy.New()
+		defer s.Close()
+		h := newFakeHostHarness(t, []workbuddy.AuthData{
+			parsedIdentity(t, "workbuddy", ""), parsedIdentity(t, "workbuddy", "team"),
+		})
+		var probes, submissions int
+		h.handler = func(_, reqURL string, _ []byte) (int, []byte) {
+			return schedulerCheckinResponse(reqURL, &probes, &submissions, false)
+		}
+		s.EnsureScheduler(h.call)
+		time.Sleep(6*time.Hour + time.Second)
+		synctest.Wait()
+		st := s.SchedulerSnapshot()
+		if st.NextRunAt == nil {
+			t.Fatal("scheduler did not plan a slot")
+		}
+		time.Sleep(time.Until(*st.NextRunAt) + time.Second)
+		synctest.Wait()
+		if submissions != 1 {
+			t.Fatalf("got %d submissions after first slot; want 1", submissions)
+		}
+		if !time.Now().Before(start.Add(12 * time.Hour)) {
+			t.Fatal("test reached window end before observing the first run")
+		}
+		st = s.SchedulerSnapshot()
+		if st.LastRunAt == nil || !strings.Contains(st.LastRunSummary, "新签到 1") {
+			t.Errorf("last run not recorded before window end: %+v", st)
+		}
+		time.Sleep(time.Until(start.Add(12*time.Hour)) + time.Second)
+		synctest.Wait()
+		st = s.SchedulerSnapshot()
+		if st.LastRunAt == nil || !strings.Contains(st.LastRunSummary, "新签到 2") {
+			t.Errorf("window summary missing both runs: %+v", st)
+		}
+	})
+}
+
+func TestAutomaticDailyActionsPersistLastRunAcrossRestart(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "scheduler.json")
+	t.Setenv(workbuddy.SchedulerStatePathEnv, statePath)
+	synctest.Test(t, func(t *testing.T) {
+		schedulerTestMidnight()
+		s := workbuddy.New()
+		h := newFakeHostHarness(t, []workbuddy.AuthData{parsedIdentity(t, "workbuddy", "")})
+		var probes, submissions int
+		h.handler = func(_, reqURL string, _ []byte) (int, []byte) {
+			return schedulerCheckinResponse(reqURL, &probes, &submissions, false)
+		}
+		s.EnsureScheduler(h.call)
+		time.Sleep(12*time.Hour + time.Second)
+		synctest.Wait()
+		before := s.SchedulerSnapshot()
+		s.Close()
+		if before.LastRunAt == nil || !strings.Contains(before.LastRunSummary, "新签到 1") {
+			t.Fatalf("scheduled run not recorded: %+v", before)
+		}
+		restarted := workbuddy.New()
+		defer restarted.Close()
+		after := restarted.SchedulerSnapshot()
+		if after.LastRunAt == nil || !after.LastRunAt.Equal(*before.LastRunAt) || after.LastRunSummary != before.LastRunSummary {
+			t.Errorf("persisted last run mismatch: got %+v want %+v", after, before)
 		}
 	})
 }

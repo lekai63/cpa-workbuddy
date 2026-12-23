@@ -214,6 +214,9 @@ func (s *Service) runScheduledWindow(window dailyWindow, cfg PluginConfig, handl
 					}
 					if outcome == scheduledRan || res.Outcome != "" {
 						results = append(results, res)
+						if err := s.recordSchedulerLastRun(time.Now(), summarizeDailyResults(results, nil)); err != nil {
+							emitHostLog(s.currentHostCall(), "", "warn", "WorkBuddy daily scheduled check-in state save failed", map[string]any{"error": err.Error()})
+						}
 						// Even overdue slots must not fire immediately after one another.
 						*nextAllowed = time.Now().Add(gap)
 					}
@@ -330,10 +333,15 @@ func (s *Service) finishScheduledWindow(call func(string, []byte) ([]byte, error
 			summary += fmt.Sprintf("，窗口结束未执行 %d", missed)
 		}
 	}
-	s.schedMu.Lock()
-	s.schedState.LastRunAt = &finishedAt
-	s.schedState.LastRunSummary = summary
-	s.schedMu.Unlock()
+	recordAt := finishedAt
+	if len(results) > 0 {
+		// The last execution already stamped LastRunAt; keep the actual run time
+		// and only finalize the aggregate summary.
+		recordAt = time.Time{}
+	}
+	if err := s.recordSchedulerLastRun(recordAt, summary); err != nil {
+		emitHostLog(call, "", "warn", "WorkBuddy daily scheduled check-in state save failed", map[string]any{"error": err.Error()})
+	}
 
 	emitHostLog(call, "", "info", "WorkBuddy daily scheduled check-in finished", map[string]any{
 		"summary": summary,

@@ -119,6 +119,7 @@ type Service struct {
 	schedStarted bool
 	schedWake    chan struct{}
 	schedState   SchedulerStatus
+	schedPath    string
 	usage        *usageTracker
 	cooldownMu   sync.Mutex
 	cooldowns    map[modelCooldownKey]ModelCooldown
@@ -142,6 +143,13 @@ func New() *Service {
 	}
 	if usagePath := DefaultUsagePath(); usagePath != "" {
 		_ = s.usage.setPathAndLoad(usagePath)
+	}
+	s.schedPath = DefaultSchedulerStatePath()
+	if s.schedPath != "" {
+		if loaded, ok, err := loadSchedulerState(s.schedPath); err == nil && ok {
+			s.schedState.LastRunAt = loaded.LastRunAt
+			s.schedState.LastRunSummary = loaded.LastRunSummary
+		}
 	}
 	return s
 }
