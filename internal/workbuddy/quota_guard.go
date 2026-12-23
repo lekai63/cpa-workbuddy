@@ -71,9 +71,12 @@ func (s *Service) enforceCreditGuard(ctx context.Context, req executorRequest, c
 	}
 
 	refreshCtx, cancel := context.WithTimeout(ctx, quotaGuardRefreshTimeout)
-	snap, err := s.fetchGuardQuota(refreshCtx, req, call)
+	snap, err := s.fetchGuardQuota(refreshCtx, key, req, call)
 	cancel()
 	if err != nil {
+		if ctx.Err() != nil {
+			return failure("request_cancelled", "WorkBuddy request was cancelled or expired", 408)
+		}
 		s.noteGuardRefreshFailure(key, time.Now())
 		emitHostLog(call, req.HostCallbackID, "warn", "WorkBuddy quota guard could not refresh credit balance; allowing request", map[string]any{
 			"auth_id": key,
@@ -95,7 +98,7 @@ func (s *Service) freshGuardQuota(key string, ttl time.Duration, now time.Time) 
 }
 
 func quotaGuardRejection(snap *QuotaSnapshot, threshold float64, model string) error {
-	if snap == nil || !(snap.Remaining < threshold) {
+	if snap == nil || (snap.Scope == "enterprise" && snap.Total <= 0) || !(snap.Remaining < threshold) {
 		return nil
 	}
 	model = strings.TrimSpace(model)
@@ -135,10 +138,10 @@ func (s *Service) noteGuardRefreshFailure(key string, now time.Time) {
 	s.guardFailures[key] = now.Add(quotaGuardFailureQuiet)
 }
 
-func (s *Service) fetchGuardQuota(ctx context.Context, req executorRequest, call func(string, []byte) ([]byte, error)) (QuotaSnapshot, error) {
+func (s *Service) fetchGuardQuota(ctx context.Context, key string, req executorRequest, call func(string, []byte) ([]byte, error)) (QuotaSnapshot, error) {
 	if entries, err := hostAuthList(call); err == nil {
 		for _, entry := range entries {
-			if strings.TrimSpace(entry.ID) != req.AuthID && strings.TrimSpace(entry.AuthIndex) != req.AuthID {
+			if strings.TrimSpace(entry.ID) != key && strings.TrimSpace(entry.AuthIndex) != key {
 				continue
 			}
 			if authIndex := strings.TrimSpace(entry.AuthIndex); authIndex != "" {
@@ -146,5 +149,5 @@ func (s *Service) fetchGuardQuota(ctx context.Context, req executorRequest, call
 			}
 		}
 	}
-	return s.FetchAccountQuota(ctx, req.HostCallbackID, call, req.AuthID, req.StorageJSON)
+	return s.FetchAccountQuota(ctx, req.HostCallbackID, call, key, req.StorageJSON)
 }

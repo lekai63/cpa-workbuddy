@@ -3451,7 +3451,7 @@
               <div class="field-row">
                 <div class="field-copy">
                   <label class="field-title" for="cfgQuotaGuardTTL">额度缓存有效期 (秒)</label>
-                  <span class="field-hint">缓存过期后在下一次付费模型请求前重新查询该账号额度（10–86400）；查询失败时默认放行并记录告警</span>
+                  <span class="field-hint">缓存期内复用快照且不按单次请求实时扣减，过期后在下一次付费模型请求前重新查询（10–86400）；高频消耗可适当缩短该值或留足阈值余量，查询失败默认放行并记录告警</span>
                 </div>
                 <div class="field-control">
                   <input type="number" id="cfgQuotaGuardTTL" class="cp-input config-time-input" value="300" min="10" max="86400" step="1" oninput="onConfigFormInput()">
@@ -5084,8 +5084,16 @@
       const ttlRaw = el("cfgQuotaGuardTTL").value.trim();
       const ttl = cur.quota_guard_ttl_seconds;
       const validTTL = ttlRaw !== "" && Number.isInteger(ttl) && ttl >= 10 && ttl <= 86400;
-      if (el("cfgMinCreditThreshold")) el("cfgMinCreditThreshold").toggleAttribute("aria-invalid", !validThreshold);
-      if (el("cfgQuotaGuardTTL")) el("cfgQuotaGuardTTL").toggleAttribute("aria-invalid", !validTTL);
+      const thresholdInput = el("cfgMinCreditThreshold");
+      if (thresholdInput) {
+        if (validThreshold) thresholdInput.removeAttribute("aria-invalid");
+        else thresholdInput.setAttribute("aria-invalid", "true");
+      }
+      const ttlInput = el("cfgQuotaGuardTTL");
+      if (ttlInput) {
+        if (validTTL) ttlInput.removeAttribute("aria-invalid");
+        else ttlInput.setAttribute("aria-invalid", "true");
+      }
       const preview = el("creditGuardPreview");
       if (preview) {
         if (!validThreshold) {

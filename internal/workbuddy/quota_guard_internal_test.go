@@ -68,3 +68,45 @@ func TestQuotaGuardRefreshesExpiredSnapshotAndRejectsFreshLowSnapshot(t *testing
 		t.Fatal("failed refresh must enter the quiet window")
 	}
 }
+
+func TestQuotaGuardCancelledContextDoesNotSuppressRefresh(t *testing.T) {
+	s := New()
+	defer s.Close()
+	if err := s.UpdateConfig(PluginConfig{
+		CNModelPrefix: true, IntlModelPrefix: true, SmartModelAggregation: true, ExcludeAutoModels: true,
+		AutoCheckinEnabled: true, AutoCheckinTime: "09:00",
+		MinCreditThreshold: 5, QuotaGuardTTLSeconds: 300,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	prepared := preparedChat{upstreamModel: "paid-model", catalog: &CatalogModel{ID: "paid-model"}}
+	req := executorRequest{AuthID: "workbuddy-cancel", HostCallbackID: "guard-cancel"}
+	call := func(method string, raw []byte) ([]byte, error) {
+		return nil, context.Canceled
+	}
+	err := s.enforceCreditGuard(ctx, req, call, prepared)
+	detail, ok := errors.AsType[*Error](err)
+	if !ok || detail.Code != "request_cancelled" || detail.HTTPStatus != 408 {
+		t.Fatalf("cancelled context error=%+v, want request_cancelled 408", err)
+	}
+	if s.guardRefreshSuppressed(req.AuthID, time.Now()) {
+		t.Fatal("cancelled caller context must not enter the failure quiet window")
+	}
+}
+
+func TestQuotaGuardEnterpriseUnlimitedAllowed(t *testing.T) {
+	unlimited := &QuotaSnapshot{Scope: "enterprise", Total: 0, Remaining: 0}
+	if err := quotaGuardRejection(unlimited, 5, "paid-model"); err != nil {
+		t.Fatalf("unlimited enterprise account must not be blocked: %v", err)
+	}
+	cappedLow := &QuotaSnapshot{Scope: "enterprise", Total: 100, Remaining: 2}
+	if detail, ok := errors.AsType[*Error](quotaGuardRejection(cappedLow, 5, "paid-model")); !ok || detail.Code != quotaGuardErrorCode {
+		t.Fatalf("capped low enterprise account error=%v", detail)
+	}
+	personalEmpty := &QuotaSnapshot{Scope: "personal", Total: 0, Remaining: 0}
+	if detail, ok := errors.AsType[*Error](quotaGuardRejection(personalEmpty, 5, "paid-model")); !ok || detail.Code != quotaGuardErrorCode {
+		t.Fatalf("empty personal account error=%v", detail)
+	}
+}

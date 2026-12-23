@@ -250,10 +250,10 @@ func (s *Service) accountLock(key string) *sync.Mutex {
 }
 
 func accountBillingKey(authID, authIndex string) string {
-	if strings.TrimSpace(authID) != "" {
-		return authID
+	if trimmed := strings.TrimSpace(authID); trimmed != "" {
+		return trimmed
 	}
-	return authIndex
+	return strings.TrimSpace(authIndex)
 }
 
 func (s *Service) cacheQuota(key string, snap QuotaSnapshot) {
